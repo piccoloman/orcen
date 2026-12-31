@@ -59,6 +59,8 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Start where the trail went cold.** Once everyone loses sight, nearby pursuers can hear the last witness’s final report. The first guard to reach that spot leads the search and starts the clock, even if the witness is still on the way. For the same report, favor the most recent movement a nearby teammate observed over a guess based on where a guard was standing. Check that direction first when possible and search farther along it. Allow long approaches while guards make progress. A stranded guard shouldn’t stop the others. If the search turns up nothing, return to patrol.
 
+**Follow witnessed stair movement.** When a guard sees the player moving on a staircase, follow the flight through its bends toward the likely landing. Require a sighting on the stairs themselves to infer that route. A new sighting supersedes the stair clue.
+
 **Share the work as help arrives.** Searchers recruit nearby patrols as they come within earshot. Expand the area and redistribute routes as helpers join. Preserve the time remaining and ground already checked when the team changes. Guards on a collision course can trade destinations or make room to pass.
 
 **Favor unseen ground.** Prioritize places teammates aren’t already heading to check. Count a hiding place as checked only when someone sees it. Clearing a room leaves the floor above it unexplored. A glimpse can draw a searcher back to familiar ground without changing the party’s report.

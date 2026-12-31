@@ -52,6 +52,7 @@ struct FOrcenChaseCall
     FVector Point = FVector::ZeroVector;
     FVector Approach = FVector::ZeroVector;
     FVector Direction = FVector::ForwardVector;
+    TOptional<FVector> StairTrailExit;
     uint64 MotionSighting = 0;
     TWeakObjectPtr<class AOrcenFighter> Speaker;
     int32 SourceId = 0;
@@ -376,6 +377,7 @@ private:
     // Observation that supplied the travel direction, independent of
     // later sightings of a stationary target. Zero means an estimate.
     uint64 MotionSighting = 0;
+    TOptional<FVector> StairTrailExit;
     bool CanHearReport(const AOrcenFighter& Speaker, bool bFirst) const;
     void HearChaseCall(AOrcenFighter* Speaker, bool bFirst, bool bRelay);
     void AdvanceChaseCall(float Dt);

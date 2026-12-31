@@ -143,6 +143,8 @@ Seeing both attacker and victim at the killing blow skips the delay, even for a 
 
 **Watch the clock.** The first guard to reach the latest report within 30 cm takes the lead and starts an 18 s sweep. Try breaking sight on the stairs with the last witness at the back of the group. Helpers join with a clear approach within 2.2 m of the spot or active leader. A stalled guard can abandon an approach after 24 s without progress.
 
+**Follow a stair sighting.** Let a guard see you moving on the spiral or turning stairs, then break sight around a bend. The search follows the flight toward the likely landing. If you disappear before reaching the stairs, the guards work from your last sighting. Let them see you again to redirect the search.
+
 **Watch where they look.** Break contact while moving in one direction, then double back out of view. When the guards infer a direction, the sweep extends by a quarter of its current radius along that bearing. With one guard at default range, the search boundary reaches 12.5 m forward when the extension starts at the report. Cover and available routes still affect which hiding places the guards can check.
 
 The priest trails the search leader and can check ground visible from the escort route. Sector assignments and the radius depend on the searching guards.

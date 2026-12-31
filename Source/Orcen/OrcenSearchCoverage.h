@@ -25,6 +25,7 @@ namespace OrcenCoverage
         FVector Origin = FVector::ZeroVector;
         FVector Exit = FVector::ZeroVector;
         TArray<FVector,TInlineAllocator<2>> Directions;
+        TOptional<FVector> StairTrailExit;
         TOptional<bool> bGallery;
 
         double Extension(double Radius) const { return Directions.IsEmpty() ? 0. : Radius * .25; }

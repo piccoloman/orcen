@@ -5,6 +5,7 @@
 #include "OrcenRecorder.h"
 #include "OrcenTestCast.h"
 #include "OrcenSearchCoverage.h"
+#include "OrcenStairs.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -384,6 +385,77 @@ void AOrcenFighter::RunSearchTest()
             !ContractedArea.Contains(Center + FVector(1.26,0,0)*OriginalRadius,Guard->CoverageRadius()),
             TEXT("the escape extension contracts with the party"));
         Guard->LeaveSearch();
+
+        // At the lower bend the uphill tangent points into the courtyard.
+        // Reversing the same witnessed movement must reverse the first leg.
+        const auto* Spiral = OrcenStairs::Flights().FindByPredicate([](const OrcenStairs::FFlight& Flight)
+        {
+            return Flight.bSpiral;
+        });
+        Expect(Spiral && Spiral->Steps.IsValidIndex(5),TEXT("the spiral has a lower bend to observe"));
+        if (Spiral && Spiral->Steps.IsValidIndex(5))
+        {
+            using namespace OrcenGallery;
+            Helper->SetActorLocation(FVector(-2200.,0.,GalleryStandOffset));
+            const auto& Step = Spiral->Steps[5];
+            const FVector TreadCenter = (Step.Start+Step.End)*.5 + FVector(0.,0.,GalleryStandOffset);
+            const FVector Ascent = (Step.End-Step.Start).GetSafeNormal2D();
+            for (bool bUp : {false,true})
+            {
+                Guard->LeaveSearch();
+                Guard->ActivePassage = 0;
+                const FVector Heading = bUp ? Ascent : -Ascent;
+                // An ascending capsule can already be supported by the next
+                // tread while its centre is over the lower tread in plan.
+                const FVector ObservedTread = TreadCenter + FVector(0.,0.,bUp ? 1.25*Riser : 0.);
+                Guard->SetActorLocationAndRotation(TreadCenter,Heading.Rotation());
+                Guard->GetCharacterMovement()->StopMovementImmediately();
+                Guard->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+                SetActorLocation(ObservedTread);
+                GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+                GetCharacterMovement()->Velocity = Heading*300.;
+                Guard->Alert(this);
+                GetCharacterMovement()->StopMovementImmediately();
+                SetActorLocation(Hideout);
+                Guard->UpdateEnemy(.3f,this);
+                const FVector Exit = bUp ? Spiral->Top : Spiral->Foot;
+                const FVector Bearing = (Exit-ObservedTread).GetSafeNormal2D();
+                const auto Area = Guard->SearchArea();
+                const double Radius = Guard->CoverageRadius();
+                Expect(Guard->bInspecting && Guard->LastSeenLocation().Equals(ObservedTread,1.) && Area.Origin.Equals(ObservedTread,1.) &&
+                    Area.Directions.ContainsByPredicate([&](const FVector& Direction) { return Direction.Dot(Bearing) > .95; }) &&
+                    FMath::IsNearlyEqual(Area.Extension(Radius),.25*Radius) &&
+                    Area.Contains(ObservedTread+Bearing*(1.25*Radius),Radius) &&
+                    !Area.Contains(ObservedTread+Bearing*(1.26*Radius),Radius),
+                    TEXT("the spiral sweep inspects the sighting and extends up to 25 percent toward the inferred exit"));
+                for (int32 StepIndex=0; StepIndex<90 && Guard->bInspecting; ++StepIndex)
+                    Guard->UpdateEnemy(1.f/60.f,this);
+                const FVector Goal = Guard->SearchDestination();
+                Guard->UpdateEnemy(1.f/60.f,this);
+                const double Progress = Spiral->Progress(Guard->RoutePoint)-Spiral->Progress(ObservedTread);
+                Expect(Guard->bFanningOut && !Guard->bInspecting && !Guard->bScanning &&
+                    !StairSide(Goal) && Contains(Goal)==bUp && Guard->ActivePassage==Spiral->Id &&
+                    (bUp ? Progress > 10. : Progress < -10.) && Area.Contains(Goal,Radius),
+                    bUp ? TEXT("the first uphill search leg follows the spiral around the bend to the gallery") :
+                        TEXT("the first downhill search leg follows the spiral back to the courtyard"));
+            }
+            // A clear, later observation on the deck replaces the inferred route.
+            const FVector OnDeck = Spiral->Top + FVector(-220.,180.,0.);
+            const FVector DeckMotion(0.,230.,0.);
+            Guard->SetActorLocationAndRotation(OnDeck-FVector(220.,0.,0.),FRotator::ZeroRotator);
+            Guard->ConsumeMovementInputVector();
+            SetActorLocation(OnDeck);
+            GetCharacterMovement()->Velocity = DeckMotion;
+            Guard->UpdateEnemy(.75f,this);
+            Expect(Guard->bHasContact && !Guard->bFanningOut && Guard->LastSeenLocation().Equals(OnDeck,1.) &&
+                Guard->SearchDestination().Equals(OnDeck,1.) && Guard->InitialSearchHeading().Dot(DeckMotion.GetSafeNormal2D()) > .95,
+                TEXT("a clear deck sighting takes precedence over the earlier spiral direction"));
+            GetCharacterMovement()->StopMovementImmediately();
+            SetActorLocation(Hideout);
+            Guard->LeaveSearch();
+            Guard->ActivePassage = 0;
+            Helper->SetActorTransform(HelperPost);
+        }
 
         // Supply a ladder report and let the inspector start a normal sweep.
         auto* LadderGuard = Guards[3];

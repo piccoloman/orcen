@@ -125,6 +125,7 @@ void AOrcenFighter::PromoteWitness()
 void AOrcenFighter::LeaveSearch(bool bStranded)
 {
     MotionSighting = 0;
+    StairTrailExit.Reset();
     CombatStep = {};
     MeleeInspectionLeft = 0.f;
     if (Party)
@@ -248,6 +249,28 @@ static FVector ObservedApproach(const AOrcenFighter& Player)
     return Point;
 }
 
+static TOptional<FVector> ObservedStairExit(const AOrcenFighter& Player, FVector Point, FVector Motion)
+{
+    const auto* Movement = Player.GetCharacterMovement();
+    if (!Movement->IsMovingOnGround() || Player.IsClimbing() || Motion.SizeSquared2D() <= 100.) return {};
+    const int32 Side = OrcenGallery::StairSide(Point);
+    if (!Side) return {};
+    const double TreadOffset = Point.Z-OrcenGallery::GalleryStandOffset-OrcenGallery::StairHeight(Point);
+    // The walking capsule can ride a neighboring higher riser while its
+    // centre still projects onto a lower tread. Allow a step above, with
+    // a tighter check below so courtyard walkers never count as stair users.
+    if (TreadOffset < -OrcenGallery::Riser*.75 || TreadOffset > Movement->MaxStepHeight) return {};
+    FVector Ascent(Side,0.,0.);
+    if (const auto* Flight = OrcenStairs::Find(Side))
+    {
+        const double Along = Flight->Progress(Point);
+        Ascent = (Flight->Point(Along+40.)-Flight->Point(Along-40.)).GetSafeNormal2D();
+    }
+    const double Travel = Motion.GetSafeNormal2D().Dot(Ascent);
+    if (FMath::Abs(Travel) <= .5) return {};
+    return Travel > 0. ? OrcenGallery::StairTop(Side) : OrcenGallery::StairFoot(Side);
+}
+
 TSharedPtr<FOrcenSearchParty> AOrcenFighter::PursuitFor(AOrcenFighter* Player)
 {
     auto Live = Player->ActiveReportWeak.Pin();
@@ -267,17 +290,19 @@ void AOrcenFighter::RememberBystanderSighting(AOrcenFighter* Player)
     const double Now = GetWorld()->GetTimeSeconds();
     const FVector Seen = Player->GetActorLocation();
     const FVector Approach = ObservedApproach(*Player);
+    const FVector Motion = Player->GetVelocity();
+    const auto StairExit = ObservedStairExit(*Player,Seen,Motion);
     const bool bCurrent = BystanderReportTime >= 0. && Now-BystanderReportTime <= BystanderReportLifetime;
     BystanderReportTime = Now;
     // Refresh a visible observation without making nearby guards restart
     // their sweep for small movements or a stationary target.
-    if (bCurrent && FVector::DistSquared(LastKnown,Seen) < FMath::Square(100.) &&
+    if (bCurrent && StairTrailExit == StairExit && FVector::DistSquared(LastKnown,Seen) < FMath::Square(100.) &&
         FVector::DistSquared(ApproachPoint,Approach) < FMath::Square(100.)) return;
 
     LastKnown = Seen;
     ApproachPoint = Approach;
+    StairTrailExit = StairExit;
     Sighting = ++Player->Sighting;
-    const FVector Motion = Player->GetVelocity();
     const bool bMoving = Motion.SizeSquared2D() > 100.;
     SearchHeading = bMoving ? Motion.GetSafeNormal2D() : (Seen-GetActorLocation()).GetSafeNormal2D();
     MotionSighting = bMoving ? Sighting : 0;
@@ -366,6 +391,7 @@ void AOrcenFighter::Alert(AOrcenFighter* Player)
     }
     if (Heading.IsNearlyZero()) Heading = GetActorForwardVector();
     const FVector Approach = ObservedApproach(*Player);
+    const auto StairExit = ObservedStairExit(*Player,Seen,Motion);
     if (Player->IsOnLadder())
     {
         Heading = Approach.Z > OrcenGallery::DeckZ ? -FVector::ForwardVector : FVector::ForwardVector;
@@ -375,6 +401,7 @@ void AOrcenFighter::Alert(AOrcenFighter* Player)
     {
         LastKnown = Seen;
         ApproachPoint = Approach;
+        StairTrailExit = StairExit;
         SearchHeading = Heading;
         MotionSighting = Observed;
         TimeUnseen = 0.f;
@@ -403,6 +430,7 @@ void AOrcenFighter::Alert(AOrcenFighter* Player)
     ChaseCall = {};
     LastKnown = SearchGoal = Seen;
     ApproachPoint = Approach;
+    StairTrailExit = StairExit;
     SearchHeading = Heading;
     MotionSighting = Observed;
     TimeUnseen = 0.f;
@@ -462,6 +490,7 @@ void AOrcenFighter::HearChaseCall(AOrcenFighter* Speaker, bool bFirst, bool bRel
     ChaseCall.Point = Speaker->LastKnown;
     ChaseCall.Approach = Speaker->ApproachPoint;
     ChaseCall.Direction = Speaker->SearchHeading;
+    ChaseCall.StairTrailExit = Speaker->StairTrailExit;
     ChaseCall.MotionSighting = Speaker->MotionSighting;
     ChaseCall.Remaining = T.ChaseReaction;
     ChaseCall.Cooldown = T.ChaseCallInterval;
@@ -473,6 +502,7 @@ void AOrcenFighter::HearChaseCall(AOrcenFighter* Speaker, bool bFirst, bool bRel
         LastKnown = SearchGoal = ChaseCall.Point;
         ApproachPoint = ChaseCall.Approach;
         SearchHeading = ChaseCall.Direction;
+        StairTrailExit = ChaseCall.StairTrailExit;
         MotionSighting = ChaseCall.MotionSighting;
         RouteRefresh = 0.f;
     }
@@ -495,6 +525,7 @@ void AOrcenFighter::AdvanceChaseCall(float Dt)
     LastKnown = SearchGoal = ChaseCall.Point;
     ApproachPoint = ChaseCall.Approach;
     SearchHeading = ChaseCall.Direction;
+    StairTrailExit = ChaseCall.StairTrailExit;
     MotionSighting = ChaseCall.MotionSighting;
     if (IsPriest())
     {
@@ -756,9 +787,11 @@ void AOrcenFighter::IsolateReport()
     Solo->bIsolated = true;
     const auto Progress = ReportProgress;
     const auto Call = ChaseCall;
+    const auto StairExit = StairTrailExit;
     JoinSearch(Solo);
     ReportProgress = Progress;
     ChaseCall = Call;
+    StairTrailExit = StairExit;
     OrcenRecorder::Event(TEXT("search_isolated"), *this, nullptr, Solo->Id);
 }
 
@@ -806,6 +839,7 @@ void AOrcenFighter::BeginSweep()
         if (Best != this)
         {
             SearchHeading = Best->SearchHeading;
+            StairTrailExit = Best->StairTrailExit;
             OrcenRecorder::Event(TEXT("search_direction"), *this, Best);
         }
     }
@@ -819,9 +853,15 @@ void AOrcenFighter::BeginSweep()
     Party->BaseRadius = T.SearchRadius;
     Party->Radius = Party->BaseRadius;
     const bool bTravelClue = HasObservedHeading() || !Party->Point.Equals(Party->Approach,1.);
-    const FVector Travel = bTravelClue && (Party->Subject.IsValid() || Party->bIsolated) ?
+    FVector Travel = bTravelClue && (Party->Subject.IsValid() || Party->bIsolated) ?
         Party->Direction : FVector::ZeroVector;
+    if (StairTrailExit)
+    {
+        const FVector ToExit = (*StairTrailExit-Party->Point).GetSafeNormal2D();
+        if (!ToExit.IsZero()) Travel = ToExit;
+    }
     Party->Area = OrcenCoverage::MakeSearchArea(Party->Point,Party->Approach,Travel);
+    Party->Area.StairTrailExit = StairTrailExit;
     // Do not redirect a distant pursuer with an older report. An active
     // relayer finishes delivering the accepted call before taking a sector.
     const auto Roster = Party->Members;
@@ -983,6 +1023,7 @@ void AOrcenFighter::PrepareSector()
         LastKnown = Party->Point;
         ApproachPoint = SearchGoal = Party->Approach;
         SearchHeading = Party->Direction;
+        StairTrailExit = Party->Area.StairTrailExit;
     }
     if (SearchHeading.IsNearlyZero()) SearchHeading = GetActorForwardVector();
     if (!Party || AtSearchSite()) StartSector();
