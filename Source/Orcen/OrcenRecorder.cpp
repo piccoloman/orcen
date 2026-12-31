@@ -1,6 +1,7 @@
 #include "OrcenRecorder.h"
 #include "OrcenFighter.h"
 #include "OrcenGameMode.h"
+#include "OrcenHills.h"
 #include "OrcenSearchCoverage.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Containers/RingBuffer.h"
@@ -383,6 +384,7 @@ bool Save(UWorld* World, const FString& BasePath, double Now)
     }
     Output += TEXT("]");
     if (!Sparse.IsEmpty()) Output += TEXT(",\"additional_ids\":{")+Sparse+TEXT("}");
+    if (OrcenHills::Enabled()) Output += TEXT(",\"scene\":\"hills\"");
     Output += TEXT("}\n");
     for (const FEntry& Row : History.Rows)
         if (Row.Time <= Now) Output += FString::Printf(TEXT("{\"t\":%.6f,%s}\n"), Row.Time - Now, *Row.Fields);

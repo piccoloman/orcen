@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "OrcenHills.h"
 #include "OrcenStairs.h"
 #include "Engine/EngineTypes.h"
 
@@ -27,6 +28,7 @@ namespace OrcenGallery
     constexpr double GalleryStandOffset = 98.15; // Capsule half-height plus walking hover.
     constexpr double LadderFootX = LadderFace+64., RungX = LadderFace+43., LadderTopX = -InnerX-65.;
     constexpr double LipClearance = 6.;
+    constexpr float LadderUpperGrip = .68f;
     inline FVector LadderTop() { return {LadderTopX, LadderY, DeckZ+GalleryStandOffset}; }
     inline FVector LadderFoot() { return {LadderFootX, LadderY, GalleryStandOffset}; }
 
@@ -63,8 +65,9 @@ namespace OrcenGallery
         bool IsLadder() const { return Id == ViaLadder; }
         double Seconds(double Speed) const;
     };
-    inline const TArray<FCrossing>& Crossings()
+    inline TConstArrayView<FCrossing> Crossings()
     {
+        if (OrcenHills::Enabled()) return {};
         static const TArray<FCrossing> All = []()
         {
             TArray<FCrossing> Result = {{-1, StairFoot(-1), StairTop(-1)}, {1, StairFoot(1), StairTop(1)},
@@ -84,6 +87,7 @@ namespace OrcenGallery
 
     inline int32 StairSide(FVector Point)
     {
+        if (OrcenHills::Enabled()) return 0;
         const int32 Side = Point.Y < 0. ? -1 : 1;
         const double X = Point.X * Side;
         if (const auto* F = OrcenStairs::At(Point)) return F->Id;
@@ -92,11 +96,13 @@ namespace OrcenGallery
     inline double StairHeight(FVector Point)
     {
         const int32 Side = StairSide(Point);
+        if (!Side) return 0.;
         if (const auto* F = OrcenStairs::Find(Side)) return F->Height(Point);
-        return Side ? (1+FMath::FloorToInt((Point.X*Side-StairStart) / Tread))*Riser : 0.;
+        return (1+FMath::FloorToInt((Point.X*Side-StairStart) / Tread))*Riser;
     }
     inline bool Contains(FVector Point)
     {
+        if (OrcenHills::Enabled()) return false;
         const double X = FMath::Abs(Point.X), Y = FMath::Abs(Point.Y);
         const double Along = Point.Y < 0. ? -Point.X : Point.X;
         // The cut-out includes the walls on either side of the treads.
@@ -120,6 +126,7 @@ namespace OrcenDais
 
     inline double Height(FVector Point)
     {
+        if (OrcenHills::Enabled()) return 0.;
         if (Point.X < West || Point.X > East || FMath::Abs(Point.Y - Center) > HalfWidth) return 0.;
         if (Point.X < Landing - Tread) return 75.;
         if (Point.X < Landing) return 97.5;

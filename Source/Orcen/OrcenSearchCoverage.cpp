@@ -2,6 +2,7 @@
 
 #include "OrcenArena.h"
 #include "OrcenFighter.h"
+#include "OrcenHills.h"
 #include "OrcenRecorder.h"
 #include "OrcenVision.h"
 #include "Components/CapsuleComponent.h"
@@ -17,6 +18,17 @@ namespace OrcenCoverage
     constexpr double WalkSpeed = 235.;
     constexpr double ArrivalDistance = 38.;
 
+    FVector OnHillGround(FVector Point)
+    {
+        Point.Z = OrcenHills::Height(Point) + 98.;
+        return Point;
+    }
+
+    bool OnGallery(FVector Point)
+    {
+        return !OrcenHills::Enabled() && OrcenGallery::Contains(Point);
+    }
+
     int32 SamplingStride(int32 Count)
     {
         // Visit every index once before repeating, even when the point
@@ -26,9 +38,8 @@ namespace OrcenCoverage
         return Stride;
     }
 
-    // Each route surface supplies its own projection. The courtyard
-    // includes the real step heights. Only the gallery footprint has a
-    // second walkable sample in the same column.
+    // The courtyard has both stair height and a separate gallery surface.
+    // The hills supply a single continuous ground surface.
     struct FSurface
     {
         bool bGallery;
@@ -40,21 +51,29 @@ namespace OrcenCoverage
         }
     };
     static const FSurface Surfaces[] = {
-        {false, [](FVector P) { return OrcenDais::Height(P) + OrcenGallery::StairHeight(P); }},
+        {false, [](FVector P) { return OrcenHills::Enabled() ? OrcenHills::Height(P) :
+            OrcenDais::Height(P) + OrcenGallery::StairHeight(P); }},
         {true, [](FVector) { return OrcenGallery::DeckZ; }}
     };
+
+    TConstArrayView<FSurface> SearchSurfaces()
+    {
+        return MakeArrayView(Surfaces, OrcenHills::Enabled() ? 1 : 2);
+    }
 
     bool FSearchArea::Contains(FVector Point, double Radius) const
     {
         const double Limit = FMath::Square(Radius + .001);
         if (FVector::DistSquared(Point,Origin) <= Limit) return true;
-        if (bGallery.IsSet() && OrcenGallery::Contains(Point) != bGallery.GetValue()) return false;
+        if (bGallery.IsSet() && OnGallery(Point) != bGallery.GetValue()) return false;
         const FVector Offset = Point - Exit;
         for (const FVector& Direction : Directions)
         {
             const double Forward = Offset.Dot(Direction);
-            if (Forward > 0. && (Offset - Direction * FMath::Min(Forward,Extension(Radius))).SizeSquared() <= Limit)
-                return true;
+            if (Forward <= 0.) continue;
+            FVector Center = Exit + Direction * FMath::Min(Forward,Extension(Radius));
+            if (OrcenHills::Enabled()) Center = OnHillGround(Center);
+            if (FVector::DistSquared(Point, Center) <= Limit) return true;
         }
         return false;
     }
@@ -68,7 +87,7 @@ namespace OrcenCoverage
         if (!Heading.IsZero())
         {
             Area.Directions.Add(Heading);
-            if (!Report.Equals(Approach,1.)) Area.bGallery = OrcenGallery::Contains(Approach);
+            if (!OrcenHills::Enabled() && !Report.Equals(Approach,1.)) Area.bGallery = OnGallery(Approach);
         }
         return Area;
     }
@@ -88,13 +107,15 @@ namespace OrcenCoverage
         {
             if (Step <= 0. || !Area.Contains(Point,Radius)) return INDEX_NONE;
             const FVector& Origin = Area.Origin;
+            const bool bHills = OrcenHills::Enabled();
+            if (bHills && FMath::Abs(Point.Z-OnHillGround(Point).Z) > 60.) return INDEX_NONE;
             Point.X = Origin.X + FMath::RoundToInt((Point.X-Origin.X)/Step)*Step;
             Point.Y = Origin.Y + FMath::RoundToInt((Point.Y-Origin.Y)/Step)*Step;
             // A rounded column can straddle a landing or stair edge. Never
             // answer from another surface on the opposite side of a drop.
-            return Leader.CoveragePoints().IndexOfByPredicate([Point](const FVector& Sample)
+            return Leader.CoveragePoints().IndexOfByPredicate([Point,bHills](const FVector& Sample)
             {
-                return Point.X==Sample.X && Point.Y==Sample.Y && FMath::Abs(Point.Z-Sample.Z)<=60.;
+                return Point.X==Sample.X && Point.Y==Sample.Y && (bHills || FMath::Abs(Point.Z-Sample.Z)<=60.);
             });
         }
     };
@@ -103,7 +124,10 @@ namespace OrcenCoverage
     {
         // Exclude the exterior of the arena walls and the solid footprints of
         // screens, tombs and pillars. Camera collision ignores moving fighters.
-        if (bUpper && !OrcenGallery::Contains(Point)) return false;
+        if (OrcenHills::Enabled())
+            return !bUpper && FMath::Abs(Point.X) <= 2360. && FMath::Abs(Point.Y) <= 1660. &&
+                OrcenRoutes::Clear(World, Point, Point, true);
+        if (bUpper && !OnGallery(Point)) return false;
         if (!bUpper && FMath::Abs(Point.X-OrcenGallery::LadderFace+10.) < 50. &&
             FMath::Abs(Point.Y-OrcenGallery::LadderY) < 93.)
             return false;
@@ -183,7 +207,7 @@ void AOrcenFighter::ResizeSearchCoverage()
     };
     const FIntPoint Xs = Bounds(Origin.X,Min.X,Max.X,OrcenGallery::OuterX);
     const FIntPoint Ys = Bounds(Origin.Y,Min.Y,Max.Y,OrcenGallery::OuterY);
-    for (const FSurface& Surface : Surfaces)
+    for (const FSurface& Surface : SearchSurfaces())
         for (int32 Y=Ys.X; Y<=Ys.Y; ++Y)
             for (int32 X=Xs.X; X<=Xs.Y; ++X)
             {
@@ -440,7 +464,7 @@ namespace OrcenCoverage
             else
             {
                 ++Counts.Unchecked;
-                if (OrcenGallery::Contains(Point)) ++Counts.UncheckedGallery;
+                if (OnGallery(Point)) ++Counts.UncheckedGallery;
             }
             if (!HUD) continue;
 
@@ -487,6 +511,7 @@ namespace OrcenCoverage
 
     double ForecastEye(UWorld* World, FVector At, FVector Ahead)
     {
+        if (OrcenHills::Enabled()) return 50.;
         if (OrcenGallery::StairSide(At)) return 50.;
         return !OrcenRoutes::Clear(World,At,At) ||
             (!OrcenRoutes::Clear(World,At,Ahead) && OrcenRoutes::Clear(World,At,Ahead,true)) ?
@@ -498,14 +523,16 @@ namespace OrcenCoverage
         // Walking stops at the arrival threshold, so the destination does
         // not automatically grant a view from the other side of a lip.
         double Left = ArrivalDistance-3.;
+        const bool bHills = OrcenHills::Enabled();
         while (Path.Num() > 1)
         {
             const FVector Start = Path[Path.Num()-2];
             const FVector End = Path.Last();
-            const double Span = FVector::Dist(Start,End);
+            const double Span = bHills ? FVector::Dist2D(Start,End) : FVector::Dist(Start,End);
             if (Span > Left)
             {
                 Path.Last() = FMath::Lerp(Start,End,1.-Left/Span);
+                if (bHills) Path.Last() = OnHillGround(Path.Last());
                 return;
             }
             Left -= Span;
@@ -547,7 +574,8 @@ namespace OrcenCoverage
                 while (Leg+1 < Path.Num() && Distance > Along[Leg]) ++Leg;
                 const double Span = Along[Leg]-Along[Leg-1];
                 if (Span <= UE_SMALL_NUMBER) continue;
-                const FVector At = FMath::Lerp(Path[Leg-1],Path[Leg],(Distance-Along[Leg-1])/Span);
+                FVector At = FMath::Lerp(Path[Leg-1],Path[Leg],(Distance-Along[Leg-1])/Span);
+                if (OrcenHills::Enabled()) At = OnHillGround(At);
                 const FVector Tangent = (Path[Leg]-Path[Leg-1]).GetSafeNormal2D();
                 // The shaft moves vertically and its visibility is checked
                 // from the adjoining actual landings, not from invented yaw.
@@ -703,7 +731,8 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
     const double IdealLeg = bAssign ? FMath::Min(.70 * Radius, 5.5 * WalkSpeed) : 360.;
     const double FocusedRange = OrcenVision::MaxFocusedRange();
 
-    const bool bOnDeck = OrcenGallery::Contains(Pos);
+    const bool bHills = OrcenHills::Enabled();
+    const bool bOnDeck = OnGallery(Pos);
     // Compare the new views per second of walking and looking around.
     // A guard can still spot a target before finishing the scan.
     struct FOption { FVector Point; double Score, LowerBound; bool bTransition; double Potential; bool bStairContinuation, bLocal; };
@@ -712,14 +741,15 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
     {
         Point = Surface.Project(Point);
         const bool bUpper = Surface.bGallery;
-        if (bUpper && !OrcenGallery::Contains(Point)) return;
+        if (bUpper && !OnGallery(Point)) return;
         const FVector Offset = Point - LastKnown;
         const double Depth = Offset.Size();
         // The chord to a landing can be short even when the walk around a
         // spiral is long. Keep the usual area and arrival checks.
         if (!Grid.Area.Contains(Point,Radius) || (!bStairContinuation && bAssign && Depth < Radius * .26) ||
             FVector::Dist(Pos, Point) < (bStairContinuation ? ArrivalDistance : MinStep)) return;
-        const bool bTransition = bUpper != bOnDeck || OrcenGallery::StairSide(Pos) || OrcenGallery::StairSide(Point);
+        const bool bTransition = !bHills &&
+            (bUpper != bOnDeck || OrcenGallery::StairSide(Pos) || OrcenGallery::StairSide(Point));
         const double Step = bTransition ? OrcenGallery::TravelLowerBound(Pos, Point, WalkSpeed) : FVector::Dist2D(Pos, Point);
         if (Step > TravelBudget) return;
         const FVector Direction = Offset.GetSafeNormal2D();
@@ -748,7 +778,7 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
             for (const FVector& Sample : Unseen)
             {
                 const double Near = 1. - FVector::DistSquared(Sample, Point) / FMath::Square(Radius * .38);
-                if (Near > 0. && OrcenGallery::Contains(Sample) == bUpper)
+                if (Near > 0. && OnGallery(Sample) == bUpper)
                     Score += Near * Density * (bTrail || !Lead ? 5. : 24.);
             }
         }
@@ -758,18 +788,18 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
             if (Probe.bClaimed) continue;
             const FVector& Sample = Probe.Point;
             const double Range = FVector::Dist(Sample, Point);
-            if (Range <= FocusedRange && OrcenGallery::Contains(Sample) == bUpper)
+            if (Range <= FocusedRange && OnGallery(Sample) == bUpper)
                 Potential += 1. + FMath::Max(0., 1. - Range / 450.);
         }
         if (bLocal && Options.ContainsByPredicate([&](const FOption& Other){ return Other.Point.Equals(Point,6.); })) return;
         Options.Add({Point,Score,Step,bTransition,Potential/(.30+Step/WalkSpeed+PlanCost),bStairContinuation,bLocal});
     };
-    if (bFirst && bTrail && Grid.Area.StairTrailExit)
+    if (!bHills && bFirst && bTrail && Grid.Area.StairTrailExit)
     {
         const FVector Exit = *Grid.Area.StairTrailExit;
-        Consider(Exit,Surfaces[OrcenGallery::Contains(Exit) ? 1 : 0],true,true);
+        Consider(Exit,Surfaces[OnGallery(Exit) ? 1 : 0],true,true);
     }
-    for (const FSurface& Surface : Surfaces)
+    for (const FSurface& Surface : SearchSurfaces())
     {
         for (const FVector& Corner : OrcenRoutes::GetCorners(GetWorld(), Surface.bGallery)) Consider(Corner, Surface, true);
         for (int32 I = 0; I < 20; ++I)
@@ -794,10 +824,13 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
         for (const FSearchProbe& Probe : Probes)
         {
             const bool bNearby = FVector::DistSquared(Pos,Probe.Point) < FMath::Square(400.);
+            const auto& Surface = Surfaces[OnGallery(Probe.Point) ? 1 : 0];
+            // A point just beyond a crest can be useful on its own. A
+            // fixed offset can put the observer back on the near slope.
+            if (bHills && !Probe.bClaimed) Consider(Probe.Point,Surface,false);
             for (const FVector& Axis : {FVector::ForwardVector, -FVector::ForwardVector,
                                        FVector::RightVector, -FVector::RightVector})
             {
-                const auto& Surface = Surfaces[OrcenGallery::Contains(Probe.Point) ? 1 : 0];
                 Consider(Probe.Point + Axis * 150.,Surface,false);
                 if (bNearby) Consider(Probe.Point + Axis * 65.,Surface,false);
             }
@@ -837,8 +870,8 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
             { return FVector::Dist(Crossing.Point, Option.Point) < Crossing.Clearance; })) continue;
         // Reassign from the guard's actual position. GoTowards uses the
         // corner graph if cover separates the guard from the new sector.
-        const bool bUseStairs = OrcenDais::Height(Option.Point) > 0. && OrcenDais::Height(Pos) <= 0.;
-        if (!CanOccupy(GetWorld(), Option.Point, OrcenGallery::Contains(Option.Point))) continue;
+        const bool bUseStairs = !bHills && OrcenDais::Height(Option.Point) > 0. && OrcenDais::Height(Pos) <= 0.;
+        if (!CanOccupy(GetWorld(), Option.Point, OnGallery(Option.Point))) continue;
         ++Priced;
         const double Direct = !Option.bTransition && !bUseStairs ?
             OrcenRoutes::DirectCost(GetWorld(), Pos, Option.Point, WalkSpeed) : DBL_MAX;
@@ -876,7 +909,7 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
                 const double MinLength = FVector::Dist2D(Pos, Flank) + FVector::Dist2D(Flank, Option.Point);
                 if (MinLength > Limit ||
                     Reserved.ContainsByPredicate([&](const FVector& Other) { return FVector::Dist(Other, Flank) < 110.; }) ||
-                    OrcenGallery::StairSide(Flank) || !CanOccupy(GetWorld(), Flank, bOnDeck)) continue;
+                    (!bHills && OrcenGallery::StairSide(Flank)) || !CanOccupy(GetWorld(), Flank, bOnDeck)) continue;
                 const double In = OrcenRoutes::DirectCost(GetWorld(), Pos, Flank, WalkSpeed);
                 if (In > Limit) continue;
                 const double Out = OrcenRoutes::DirectCost(GetWorld(), Flank, Option.Point, WalkSpeed);
@@ -945,6 +978,7 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
 
 void AOrcenFighter::BalanceStairAssignments(TArrayView<AOrcenFighter*> Helpers)
 {
+    if (OrcenHills::Enabled()) return;
     using namespace OrcenGallery;
     // Bearings alone cannot tell which floor a useful vantage point is on.
     // Once the actual goals are known, avoid sending helpers past one
@@ -1139,9 +1173,11 @@ void AOrcenFighter::UpdateSweep(float Dt)
     }
 
     const FVector Pos = GetActorLocation();
-    const int32 Stair = OrcenGallery::StairSide(Pos);
+    const bool bHills = OrcenHills::Enabled();
+    const int32 Stair = bHills ? 0 : OrcenGallery::StairSide(Pos);
     const bool bOnCrossing = Stair && ActivePassage == Stair && OrcenGallery::StairSide(SearchGoal) != Stair;
-    const bool bArrived = FVector::Dist(Pos,SearchGoal) < ArrivalDistance;
+    const double GoalDistance = bHills ? FVector::Dist2D(Pos,SearchGoal) : FVector::Dist(Pos,SearchGoal);
+    const bool bArrived = GoalDistance < ArrivalDistance;
     const bool bFirstLeg = SearchLeg == 0 && LegElapsed < .35f;
     const bool bFollowingTrail = !bArrived && SearchLeg == 0 && IsSearchLeader() && StairTrailExit &&
         SearchGoal.Equals(*StairTrailExit,1.);
@@ -1165,7 +1201,8 @@ void AOrcenFighter::UpdateSweep(float Dt)
         if (!bScanning && ChooseSearchPoint()) SearchPlanDelay = 0.f;
         return;
     }
-    if (!SearchVia.IsZero() && FVector::Dist(Pos,SearchVia) < ArrivalDistance)
+    const double ViaDistance = bHills ? FVector::Dist2D(Pos,SearchVia) : FVector::Dist(Pos,SearchVia);
+    if (!SearchVia.IsZero() && ViaDistance < ArrivalDistance)
     {
         SearchVia = FVector::ZeroVector;
         RouteRefresh = 0.f;

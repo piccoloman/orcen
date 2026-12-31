@@ -8,6 +8,8 @@ Run `./play.sh` from the project directory on Linux. The demo uses the Unreal En
 
 The launcher opens the latest verified checkpoint. On a fresh checkout it builds and tests the game first. Shader compilation can take several minutes. For a windowed game, run `./play.sh -windowed -ResX=1600 -ResY=900`.
 
+**[Try the hills variant](Docs/Playtesting.md#hills).** Run `./play.sh --hills` to test patrols, chases and searches over uneven terrain. Run `./play.sh` to play the abbey.
+
 **[Try a quiet opening](Docs/Playtesting.md#opening-ambush).** Crouch and sprint up the central aisle behind the sentry. When **Silent kill** appears, release sprint and attack. Stay low, sprint back past your starting point and hide behind the center of the shrine on the left. Watch how the patrol reacts to the body.
 
 **[Explore the low routes](Docs/Playtesting.md#crouch-cover).** Hide under a desk or crouch through a stone passage. Guards weigh slower crouch movement against going around. You can swing inside or take down an unaware guard from behind.
@@ -39,7 +41,7 @@ The launcher opens the latest verified checkpoint. On a fresh checkout it builds
 | Hide or restore debug overlays during play | — | F3 |
 | Save the last 15 seconds | Menu → Save last 15s | F8 |
 
-Y, both triggers, both stick buttons, View and D-pad Up are unassigned during play. If you use a controller, F2, F3, F5 and F8 keep the prompts in controller mode.
+Look freely around the player while climbing, holding a rung, or getting on or off a ladder. Y, both triggers, both stick buttons, View and D-pad Up are unassigned during play. If you use a controller, F2, F3, F5 and F8 keep the prompts in controller mode.
 
 ## Playtest and develop
 

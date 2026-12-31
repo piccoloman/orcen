@@ -22,7 +22,8 @@ void AOrcenGameMode::InitGame(const FString& MapName, const FString& Options, FS
 {
     Super::InitGame(MapName, Options, ErrorMessage);
     BuildOrcenCourtyard(*GetWorld());
-    WestGate = GetWorld()->SpawnActor<APlayerStart>(FVector(-1800,0,103), FRotator::ZeroRotator);
+    const FVector PlayerStart(OrcenHills::Enabled() ? -1950. : -1800.,0,103);
+    WestGate = GetWorld()->SpawnActor<APlayerStart>(PlayerStart, FRotator::ZeroRotator);
 }
 
 AActor* AOrcenGameMode::ChoosePlayerStart_Implementation(AController* Player)
@@ -70,7 +71,7 @@ void AOrcenGameMode::RegisterEnemy(AOrcenFighter& Enemy)
 
 TConstArrayView<FOrcenGuardSpawn> AOrcenGameMode::DefaultBystanderRoster() const
 {
-    if (bReplaceRoster || FParse::Param(FCommandLine::Get(),TEXT("OrcenDemoRoster"))) return {};
+    if (OrcenHills::Enabled() || bReplaceRoster || FParse::Param(FCommandLine::Get(),TEXT("OrcenDemoRoster"))) return {};
     using namespace OrcenGallery;
     static const FOrcenGuardSpawn Bystanders[] =
     {
@@ -114,11 +115,30 @@ void AOrcenGameMode::BeginPlay()
         }
         else UE_LOG(LogTemp,Error,TEXT("Orcen could not spawn %s at %s"),KindName(Entry.Kind),*Entry.Start.ToString());
     };
-    if (bFixture || !bReplaceRoster) for (const auto& Guard : Abbey) Spawn(Guard);
-    if (!bFixture) for (const auto& Entry : Roster) Spawn(Entry);
-    for (const auto& Bystander : DefaultBystanderRoster()) Spawn(Bystander);
+    const bool bHills = OrcenHills::Enabled();
+    if (bHills)
+    {
+        static const FOrcenGuardSpawn Hills[] =
+        {
+            {1, {-130,-450,0}, -18, {950,-310,0}},
+            {2, {350,1120,0}, -35, {670,-460,0}},
+            {3, {1600,-20,0}, 163, {-1020,320,0}}
+        };
+        for (auto Guard : Hills)
+        {
+            // Leave room for the uphill side of the capsule to settle.
+            Guard.Start.Z = OrcenHills::Height(Guard.Start)+OrcenGallery::GalleryStandOffset+10.;
+            Spawn(Guard);
+        }
+    }
+    else
+    {
+        if (bFixture || !bReplaceRoster) for (const auto& Guard : Abbey) Spawn(Guard);
+        if (!bFixture) for (const auto& Entry : Roster) Spawn(Entry);
+        for (const auto& Bystander : DefaultBystanderRoster()) Spawn(Bystander);
+    }
     OrcenRecorder::Encounter(GetWorld());
-    UE_LOG(LogTemp, Display, TEXT("Orcen | Abbey courtyard encounter started"));
+    UE_LOG(LogTemp, Display, TEXT("Orcen | %s encounter started"),bHills ? TEXT("Hills") : TEXT("Abbey courtyard"));
 #if !UE_BUILD_SHIPPING
     if (FParse::Param(FCommandLine::Get(),TEXT("OrcenOverview")))
     {

@@ -15,7 +15,7 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 ## Controls and aim
 
-**Keep aim under player control.** Preserve a free camera and directional fighting without lock-on. Lower the third-person camera smoothly as the player enters low cover, keep it lowered while they look around in place, and ease back on exit. Use a clear side or a closer view when needed while aim follows player input. When a tap rolls and a hold sprints, releasing a sprint must never trigger an unwanted roll.
+**Keep aim under player control.** Preserve a free camera and directional fighting without lock-on. Let the player look all the way around, including while climbing, holding a rung, and getting on or off a ladder. Let them control pitch through a vault. Base ladder framing on the player and surrounding scenery. Keep pitch limits and camera collision. Lower the third-person camera smoothly as the player enters low cover, keep it lowered while they look around in place, and ease back on exit. Use a clear side or a closer view when needed while aim follows player input. When a tap rolls and a hold sprints, releasing a sprint must never trigger an unwanted roll.
 
 **Let positioning change what an attack does.** Use the familiar attack input for a cut, a counter or a rear takedown. Let a short, interruptible step close the last gap to a takedown or climb so players can judge an opening without lining up exactly.
 
@@ -103,10 +103,12 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Treat the demo as an example.** Encounters can vary the number, mix and placement of guards. Let the duties and terrain of the new space shape how guards search, rally and pursue.
 
+**Let terrain shape movement and sight.** Use the same ground surface for movement, route planning and search coverage. Let crests conceal the player where the terrain blocks the view.
+
 **Compare routes by travel time.** Account for obstacles, turns, slopes, climbing distance, ladder congestion and the slower pace where a guard has to duck. On winding stairs, measure the remaining walk along the steps and landings. Reconsider the route as conditions change.
 
 **Let players choose their exposure.** Allow diagonal approaches toward a rail and check for obstructions through takeoff, crossing and release. Let the time to brace reflect the distance actually traveled. Let normal falling physics resolve contact with guards and scenery below. Stair treads can serve as both takeoff and landing points. Preserve a quiet crouched landing after a vault. On a ladder, allow stopping, reversing and switching to a silent climb. Crouch keeps the climber’s head below the gallery lip until the top dismount or a ladder strike can expose it. A guard at the opening can look down the ladder, and a guard below can still spot the climber when they have a clear view.
 
-**Let space decide who fits.** Let climbers enter from either end when the first grip is free, even if the far landing is occupied. Climbers physically block each other where they meet. When allies meet head-on, let the one who can clear the ladder sooner yield toward their landing. Hostiles can fight on the shared rungs. A healthy guard leading an ascent should try to clear space for followers. A trapped or badly wounded guard may need to strike first.
+**Let space decide who fits.** Let climbers enter from either end when the first grip is free, even if the far landing is occupied. At a blocked upper exit, changing stance keeps the climber on the top grip until they can pull out. Climbers physically block each other where they meet. When allies meet head-on, let the one who can clear the ladder sooner yield toward their landing. Hostiles can fight on the shared rungs. A healthy guard leading an ascent should try to clear space for followers. A trapped or badly wounded guard may need to strike first.
 
 **Share low routes.** Pursuers and searchers can duck into the same passages and hiding places as the player. Both sides can swing while crouched, and an unseen player can perform a takedown without standing. Overhead clearance determines when a fighter can stand or use a move that requires more room.

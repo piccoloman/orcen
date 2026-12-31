@@ -1,5 +1,6 @@
 #include "OrcenFighter.h"
 #include "OrcenArena.h"
+#include "OrcenHills.h"
 #include "OrcenRecorder.h"
 #include "Components/AudioComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -49,7 +50,8 @@ FVector AOrcenFighter::ClimbDirection() const
 bool AOrcenFighter::FindClimb(FVector WorldDir, FOrcenClimb& Out) const
 {
     const auto* Move = GetCharacterMovement();
-    if (!IsAlive() || Action != EOrcenAction::Idle || !Move->IsMovingOnGround() || IsUnderLowCover()) return false;
+    if (OrcenHills::Enabled() || !IsAlive() || Action != EOrcenAction::Idle ||
+        !Move->IsMovingOnGround() || IsUnderLowCover()) return false;
     const FVector Dir = WorldDir.GetSafeNormal2D();
     if (Dir.IsNearlyZero()) return false;
     const FVector Pos = GetActorLocation();
@@ -366,7 +368,8 @@ void AOrcenFighter::AdvanceClimb()
 namespace
 {
     // First planted feet and last two-hand grip, before pulling over the rim.
-    constexpr float LowerGrip = .15f, UpperGrip = .68f;
+    constexpr float LowerGrip = .15f;
+    using OrcenGallery::LadderUpperGrip;
 
     FVector RungOrigin()
     {
@@ -444,7 +447,7 @@ namespace
 
 bool AOrcenFighter::IsHidingOnLadder() const
 {
-    return IsOnLadder() && bCrouchedStance && LadderPhase <= UpperGrip &&
+    return IsOnLadder() && bCrouchedStance && LadderPhase <= LadderUpperGrip &&
         LadderExit <= 0 && !IsLadderAttacking();
 }
 
@@ -476,7 +479,7 @@ bool AOrcenFighter::IsLadderExitReserved(bool bFromTop) const
 bool AOrcenFighter::CanJoinLadder(bool bFromTop, const AOrcenFighter** Opponent) const
 {
     if (Opponent) *Opponent = nullptr;
-    if (IsOnLadder() || IsLadderExitReserved(bFromTop)) return false;
+    if (OrcenHills::Enabled() || IsOnLadder() || IsLadderExitReserved(bFromTop)) return false;
     const AOrcenFighter* Player = nullptr;
     bool bAllies = false;
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
@@ -508,7 +511,7 @@ bool AOrcenFighter::CanJoinLadder(bool bFromTop, const AOrcenFighter** Opponent)
         Query.AddIgnoredActor(Player);
     }
 
-    const FVector Grip = FMath::Lerp(Base,Above,VerticalFraction(bFromTop ? UpperGrip : LowerGrip));
+    const FVector Grip = FMath::Lerp(Base,Above,VerticalFraction(bFromTop ? LadderUpperGrip : LowerGrip));
     return !GetWorld()->SweepTestByChannel(Entry,Grip,FQuat::Identity,ECC_Pawn,Shape,Query) &&
         !GetWorld()->OverlapBlockingTestByChannel(Grip,FQuat::Identity,ECC_Pawn,Shape,Query);
 }
@@ -525,6 +528,7 @@ bool AOrcenFighter::LadderBusy() const
 bool AOrcenFighter::FindGalleryMove(FVector Pos, FVector Dir, FOrcenClimb& Out, bool* bBusy) const
 {
     using namespace OrcenGallery;
+    if (OrcenHills::Enabled()) return false;
     const bool bTop = FMath::Abs(Pos.Z-DeckZ-GalleryStandOffset)<5.;
     const double StepZ = StairHeight(Pos);
     const bool bOnSteps = StepZ > 0. &&
@@ -1004,7 +1008,7 @@ void AOrcenFighter::AdvanceLadder(float Dt)
         return;
     }
     const bool bUp = LadderMotion>0.f;
-    const bool bExit = !bLadderMounting && (bUp ? LadderPhase>=UpperGrip : LadderPhase<=LowerGrip);
+    const bool bExit = !bLadderMounting && (bUp ? LadderPhase>=LadderUpperGrip : LadderPhase<=LowerGrip);
     const FVector Above = AboveRungs(Path);
     const bool bEntry = bLadderMounting || bReturningToMount;
     const FVector Low = bEntry && !bDown ? Path.Start : OrcenGallery::LadderFoot();
@@ -1076,8 +1080,8 @@ void AOrcenFighter::AdvanceLadder(float Dt)
         LadderExit = bUp ? 1 : -1;
         LadderMotion = float(LadderExit);
     }
-    const float Limit = bLadderMounting ? (bUp ? LowerGrip : UpperGrip) :
-        bExit ? (bUp ? 1.f : 0.f) : (bUp ? UpperGrip : LowerGrip);
+    const float Limit = bLadderMounting ? (bUp ? LowerGrip : LadderUpperGrip) :
+        bExit ? (bUp ? 1.f : 0.f) : (bUp ? LadderUpperGrip : LowerGrip);
     const float Wanted = LadderPoseAt(LadderTimeAt(LadderPhase,Duration) + LadderMotion*Dt,Duration);
     float U = bUp ? FMath::Min(Wanted,Limit) : FMath::Max(Wanted,Limit);
     FVector Next = FMath::Lerp(Low,Path.Approach,FMath::SmoothStep(0.f,.1f,U));
@@ -1104,8 +1108,8 @@ void AOrcenFighter::AdvanceLadder(float Dt)
                 }
             }
             const FVector Lift(Above.X,Path.Edge.Y,Peak), Across(Path.Landing.X,Path.Landing.Y,Peak);
-            const FVector Grip = FMath::Lerp(Path.Approach,Above,VerticalFraction(UpperGrip));
-            Next = FMath::Lerp(Grip,Lift,FMath::SmoothStep(UpperGrip,.84f,U));
+            const FVector Grip = FMath::Lerp(Path.Approach,Above,VerticalFraction(LadderUpperGrip));
+            Next = FMath::Lerp(Grip,Lift,FMath::SmoothStep(LadderUpperGrip,.84f,U));
             Next = FMath::Lerp(Next,Across,FMath::SmoothStep(.84f,.92f,U));
             Next = FMath::Lerp(Next,Path.Landing,FMath::Square(FMath::Clamp((U-.92f)/.08f,0.f,1.f)));
             if (LadderPhase>=.84f && FMath::Abs(Next.Y-From.Y)>380.*Dt)
@@ -1128,7 +1132,7 @@ void AOrcenFighter::AdvanceLadder(float Dt)
     LadderBlockedTime = 0.f;
     LadderPhase = U;
     LadderContact(From,LadderExit && U==Limit ? 0 : bUp ? 1 : -1);
-    if (U>=LowerGrip && U<=UpperGrip) bReturningToMount = false;
+    if (U>=LowerGrip && U<=LadderUpperGrip) bReturningToMount = false;
     const float FromFoot = LadderTimeAt(U,Duration);
     Elapsed = bDown ? Duration-FromFoot : FromFoot;
     if (bLadderMounting)

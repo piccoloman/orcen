@@ -1,4 +1,5 @@
 #include "OrcenArena.h"
+#include "OrcenHills.h"
 #include "OrcenStairs.h"
 #include "Components/BoxComponent.h"
 #include "Components/DirectionalLightComponent.h"
@@ -69,6 +70,7 @@ namespace
 
 void BuildOrcenCourtyard(UWorld& World)
 {
+    const bool bHills = OrcenHills::Enabled();
     AActor* Abbey = World.SpawnActor<AActor>();
     USceneComponent* Root = NewObject<USceneComponent>(Abbey);
     Abbey->SetRootComponent(Root);
@@ -133,6 +135,45 @@ void BuildOrcenCourtyard(UWorld& World)
         Block(Brass, Location - FVector(0,0,34), {44,44,14});
         Block(Amber, Location, {22,22,60});
         Block(Iron, Location + FVector(0,0,34), {36,36,8});
+    };
+
+    auto AddLighting = [&]()
+    {
+        auto Sun = [&](FRotator Rotation, FLinearColor Tint, float Intensity, bool Shadows)
+        {
+            UDirectionalLightComponent* Light = NewObject<UDirectionalLightComponent>(Abbey);
+            Light->SetupAttachment(Root);
+            Light->SetMobility(EComponentMobility::Movable);
+            Light->SetRelativeRotation(Rotation);
+            Light->SetLightColor(Tint);
+            Light->SetIntensity(Intensity);
+            Light->SetCastShadows(Shadows);
+            Light->RegisterComponent();
+        };
+        Sun({-48,39,0}, {1.f,.80f,.62f}, 6.4f, true);
+        Sun({-36,219,0}, {.54f,.70f,1.f}, 2.45f, false);
+        // Soft bounce from the court keeps the player readable in the shade
+        // under the gallery without erasing the strong afternoon shadows.
+        Sun({-24,-18,0}, {.68f,.78f,1.f}, 1.35f, false);
+        UExponentialHeightFogComponent* Fog = NewObject<UExponentialHeightFogComponent>(Abbey);
+        Fog->SetupAttachment(Root);
+        Fog->SetFogDensity(.034f);
+        Fog->SetFogHeightFalloff(.08f);
+        Fog->SetFogInscatteringColor({.24f,.29f,.36f});
+        Fog->RegisterComponent();
+    };
+
+    auto AddChapelCrest = [&]()
+    {
+        Block(Brass, {2290,0,1130}, {24,24,303});
+        Block(Brass, {2290,0,1186}, {24,174,24});
+        for (int I = 0; I < 16; ++I)
+        {
+            const double Angle = I*22.5;
+            const double Radians = FMath::DegreesToRadians(Angle);
+            Block(Limestone, {2320,197.*FMath::Cos(Radians),1130+197.*FMath::Sin(Radians)},
+                  {51,85,22}, false, FRotator(0,0,-Angle));
+        }
     };
 
     auto Tomb = [&](FVector At)
@@ -333,10 +374,11 @@ void BuildOrcenCourtyard(UWorld& World)
 
     // Both faces of the shrines have a pointed niche and a gilded sun.
     // Quarter-turn the whole assembly to face the central side passage.
-    auto* ShrinePlinth = MakeBlockGroup(Slate,Solid);
-    auto* ShrineMolding = MakeBlockGroup(Limestone,Solid);
+    auto* ShrinePlinth = bHills ? nullptr : MakeBlockGroup(Slate,Solid);
+    auto* ShrineMolding = bHills ? nullptr : MakeBlockGroup(Limestone,Solid);
     for (auto* Footing : {ShrinePlinth,ShrineMolding})
     {
+        if (!Footing) continue;
         // A capsule should slide along the foot of the shrine. The narrow
         // molding cannot support an ordinary walking step into the stem.
         Footing->CanCharacterStepUpOn = ECB_No;
@@ -397,18 +439,21 @@ void BuildOrcenCourtyard(UWorld& World)
     };
 
     Block(Slate, {0,0,-50}, {5100,3700,100}, true);
-    FRandomStream Wear(118);
-    for (int I = -12; I < 12; ++I)
-        for (int J = -11; J < 11; ++J)
-        {
-            const bool Aisle = J == -1 || J == 0;
-            Block(Aisle ? Limestone : (Wear.FRand() < .75f ? Granite : Slate),
-                  {I*200.+100., J*155.+77.5, -1.5}, {197,152,4});
-        }
+    if (!bHills)
+    {
+        FRandomStream Wear(118);
+        for (int I = -12; I < 12; ++I)
+            for (int J = -11; J < 11; ++J)
+            {
+                const bool Aisle = J == -1 || J == 0;
+                Block(Aisle ? Limestone : (Wear.FRand() < .75f ? Granite : Slate),
+                      {I*200.+100., J*155.+77.5, -1.5}, {197,152,4});
+            }
+    }
 
     for (double Sign : {-1., 1.})
     {
-        Block(Brass, {0,Sign*160,1}, {4800,5,1});
+        if (!bHills) Block(Brass, {0,Sign*160,1}, {4800,5,1});
         Block(Slate, {0,Sign*1750,210}, {4900,100,420}, true);
         Block(Granite, {Sign*2450,0,470}, {100,4300,940}, true);
         Block(Slate, {0,Sign*2150,680}, {4900,100,520}, true);
@@ -437,20 +482,23 @@ void BuildOrcenCourtyard(UWorld& World)
         }
         for (double Side : {-1.,1.})
         {
-            Tomb({Sign*1400, Side*500, 0});
-            Screen({Sign*950, Side*1150, 0});
+            if (!bHills)
+            {
+                Tomb({Sign*1400, Side*500, 0});
+                Screen({Sign*950, Side*1150, 0});
 
-            // Broad piers interrupt sight lines without blocking the center stealth route.
-            FVector Pier(Sign*600, Side*520, 0);
-            Block(Slate, Pier + FVector(0,0,245), {202,202,490}, true);
-            Block(Granite, Pier + FVector(0,0,45), {234,234,90}, true);
-            Block(Limestone, Pier + FVector(0,0,100), {225,225,18});
-            Block(Limestone, Pier + FVector(0,0,446), {243,243,28});
-            Block(Granite, Pier + FVector(0,0,495), {265,265,75});
-            Block(Claret, Pier + FVector(-104,0,300), {10,95,278});
-            Block(Brass, Pier + FVector(-112,0,311), {8,11,160});
-            Block(Brass, Pier + FVector(-112,0,344), {8,60,10});
-            Lamp(Pier + FVector(0,-Side*135,182));
+                // Broad piers interrupt sight lines without blocking the center stealth route.
+                FVector Pier(Sign*600, Side*520, 0);
+                Block(Slate, Pier + FVector(0,0,245), {202,202,490}, true);
+                Block(Granite, Pier + FVector(0,0,45), {234,234,90}, true);
+                Block(Limestone, Pier + FVector(0,0,100), {225,225,18});
+                Block(Limestone, Pier + FVector(0,0,446), {243,243,28});
+                Block(Granite, Pier + FVector(0,0,495), {265,265,75});
+                Block(Claret, Pier + FVector(-104,0,300), {10,95,278});
+                Block(Brass, Pier + FVector(-112,0,311), {8,11,160});
+                Block(Brass, Pier + FVector(-112,0,344), {8,60,10});
+                Lamp(Pier + FVector(0,-Side*135,182));
+            }
 
             FVector Tower(Sign*2540, Side*1175, 0);
             Block(Slate, Tower + FVector(0,0,738), {320,390,1476});
@@ -473,6 +521,14 @@ void BuildOrcenCourtyard(UWorld& World)
             Block(Iron, {2385,Sign*(500+I*87),645}, {80,58,836});
         Lamp({2210, Sign*390, 215});
     }
+    if (bHills)
+    {
+        OrcenHills::Build(World);
+        AddChapelCrest();
+        AddLighting();
+        return;
+    }
+
     // Keep the circuit around the chapel stairs open on both floors.
     for (double Side : {-1.,1.}) Reliquary({-1600,Side*875,0});
     Desk({1870,-1240,0});
@@ -904,36 +960,6 @@ void BuildOrcenCourtyard(UWorld& World)
                     {8,52,1.},false,FRotator(0,Z<DeckZ ? -38.*Slope : 38.*Slope,0));
     }
 
-    Block(Brass, {2290,0,1130}, {24,24,303});
-    Block(Brass, {2290,0,1186}, {24,174,24});
-    for (int I = 0; I < 16; ++I)
-    {
-        const double Angle = I*22.5;
-        const double Radians = FMath::DegreesToRadians(Angle);
-        Block(Limestone, {2320,197.*FMath::Cos(Radians),1130+197.*FMath::Sin(Radians)},
-              {51,85,22}, false, FRotator(0,0,-Angle));
-    }
-
-    auto Sun = [&](FRotator Rotation, FLinearColor Tint, float Intensity, bool Shadows)
-    {
-        UDirectionalLightComponent* Light = NewObject<UDirectionalLightComponent>(Abbey);
-        Light->SetupAttachment(Root);
-        Light->SetMobility(EComponentMobility::Movable);
-        Light->SetRelativeRotation(Rotation);
-        Light->SetLightColor(Tint);
-        Light->SetIntensity(Intensity);
-        Light->SetCastShadows(Shadows);
-        Light->RegisterComponent();
-    };
-    Sun({-48,39,0}, {1.f,.80f,.62f}, 6.4f, true);
-    Sun({-36,219,0}, {.54f,.70f,1.f}, 2.45f, false);
-    // Soft bounce from the court keeps the player readable in the shade
-    // under the gallery without erasing the strong afternoon shadows.
-    Sun({-24,-18,0}, {.68f,.78f,1.f}, 1.35f, false);
-    UExponentialHeightFogComponent* Fog = NewObject<UExponentialHeightFogComponent>(Abbey);
-    Fog->SetupAttachment(Root);
-    Fog->SetFogDensity(.034f);
-    Fog->SetFogHeightFalloff(.08f);
-    Fog->SetFogInscatteringColor({.24f,.29f,.36f});
-    Fog->RegisterComponent();
+    AddChapelCrest();
+    AddLighting();
 }

@@ -1,12 +1,14 @@
 #include "OrcenFighter.h"
 
 #if !UE_BUILD_SHIPPING
+#include "OrcenArena.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PoseableMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInput.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "HAL/FileManager.h"
 #include "InputKeyEventArgs.h"
@@ -24,8 +26,9 @@ void AOrcenFighter::RunCameraTest()
     static bool bEased = false, bReversed = false, bInBounds = true;
     ++Frame;
     static const bool bScreenshots = FParse::Param(FCommandLine::Get(),TEXT("OrcenCameraScreenshots"));
-    if (bScreenshots && Frame < 8) return;
-    if (bScreenshots && Frame == 8) Frame = 379;
+    static const bool bLadderOnly = FParse::Param(FCommandLine::Get(),TEXT("OrcenLadderCameraTest"));
+    if ((bScreenshots || bLadderOnly) && Frame < 8) return;
+    if ((bScreenshots || bLadderOnly) && Frame == 8) Frame = 379;
     APlayerController* PC = CastChecked<APlayerController>(GetController());
     FOrcenTuning& T = OrcenTuning();
     const double Pitch = FRotator::NormalizeAxis(PC->GetControlRotation().Pitch);
@@ -60,7 +63,9 @@ void AOrcenFighter::RunCameraTest()
     if (Frame > 378)
     {
         enum class EConfined { Setup, Enter, Settle, Aim, Wall, Exit, Clear, Desk, DeskPitch, DeskLook, DeskExit, DeskClear,
-            ReplaySetup, ReplaySettle, Replay, WalkSetup, WalkIn, WalkHold, WalkOut, WalkClear, Done };
+            ReplaySetup, ReplaySettle, Replay, WalkSetup, WalkIn, WalkHold, WalkOut, WalkClear,
+            LadderSetup, LadderMount, LadderHold, LadderClimb, LadderFightSetup, LadderFightMount,
+            LadderFightRecenter, LadderFightBaseline, LadderFightView, Done };
         struct FCameraKey { float Time; double Yaw, Pitch; };
         // 12:38:54. Replay the control angles on both sides of the two
         // discontinuities, including their clear returns.
@@ -101,7 +106,7 @@ void AOrcenFighter::RunCameraTest()
             {-1933.001,68.850,11.77,DeskTilt}, {-1946.393,59.859,-161.30,DeskTiltAndTurn},
             {-1946.393,59.859,-161.30,DeskTiltAtSide}
         };
-        static EConfined Step = EConfined::Setup;
+        static EConfined Step = bLadderOnly ? EConfined::LadderFightSetup : EConfined::Setup;
         static float Started = 0.f;
         static bool bCrawledInside = false, bViewStayedUsable = true, bTunnelTilt = false, bCapturedCrawl = false;
         static int32 ReplayIndex = 0;
@@ -117,6 +122,26 @@ void AOrcenFighter::RunCameraTest()
             bool bContinuous = true, bEntered = false, bHeld = true, bExited = false;
         };
         static FDeskWalk DeskWalk;
+        struct FLadderOrbit
+        {
+            FVector Grip;
+            double LastControl = 0., LastView = 0., GripFacing = 0.;
+            double MountControl = 0., MountView = 0., HoldControl = 0., HoldView = 0.;
+            double ClimbControl = 0., ClimbView = 0., ExitView = 0.;
+            float LastPhase = 0.f;
+            bool bContinuous = true, bStill = true, bAscending = true, bAtTopStop = false, bAtBottomStop = false;
+        };
+        static FLadderOrbit Orbit;
+        struct FLadderFightView
+        {
+            TWeakObjectPtr<AOrcenFighter> Above, Below;
+            FVector Pawn, Eye;
+            FRotator Aim, Control, Facing;
+            float Phase = 0.f;
+            double MaxShift = 0., MaxSteer = 0.;
+            bool bStable = true;
+        };
+        static FLadderFightView FightView;
         UWorld* World = GetWorld();
         const float Now = World->GetTimeSeconds(), Age = Now-Started;
         const FVector Pos = GetActorLocation(), Eye = PC->PlayerCameraManager->GetCameraLocation();
@@ -137,6 +162,8 @@ void AOrcenFighter::RunCameraTest()
             Send(EKeys::S,0.f,IE_Released);
             Send(EKeys::Gamepad_LeftX,0.f);
             Send(EKeys::Gamepad_LeftY,0.f);
+            Send(EKeys::Gamepad_RightX,0.f);
+            Send(EKeys::Gamepad_RightY,0.f);
             UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST %s (%d failures)"),Failures ? TEXT("FAILED") : TEXT("PASS"),Failures);
             FPlatformMisc::RequestExitWithStatus(false,Failures ? 1 : 0);
         };
@@ -198,7 +225,27 @@ void AOrcenFighter::RunCameraTest()
             }
             return ClearRays;
         };
-        if (Step != EConfined::Setup && Age > 5.f)
+        const auto SampleOrbit = [&](double& TotalControl, double& TotalView)
+        {
+            const double Control = PC->GetControlRotation().Yaw;
+            const double ControlStep = FRotator::NormalizeAxis(Control-Orbit.LastControl);
+            const double ViewStep = FRotator::NormalizeAxis(Aim.Yaw-Orbit.LastView);
+            const double Expected = 165.*World->GetDeltaSeconds()*T.CameraSensitivity;
+            const auto AtInputRate = [Expected](double Delta) { return FMath::Abs(Delta-Expected)<.25; };
+            const bool bTracks = (Step==EConfined::LadderMount && Age<.045f) ||
+                (AtInputRate(ControlStep) && AtInputRate(ViewStep));
+            Orbit.bContinuous &= bTracks && Pitch<=T.LookUpLimit+.02 && Pitch>=-T.LookDownLimit-.02 &&
+                VisiblePitch<=T.LookUpLimit+.02 && VisiblePitch>=-T.LookDownLimit-.02;
+            Orbit.LastControl = Control;
+            Orbit.LastView = Aim.Yaw;
+            TotalControl += ControlStep;
+            TotalView += ViewStep;
+        };
+        const auto LadderFacingHeld = [&]()
+        {
+            return FMath::Abs(FRotator::NormalizeAxis(GetActorRotation().Yaw-Orbit.GripFacing))<.2;
+        };
+        if (Step != EConfined::Setup && Step != EConfined::LadderFightSetup && Age > 5.f)
         {
             UE_LOG(LogTemp,Error,TEXT("Camera confined fixture timed out at step %d position %s eye %s"),
                 int32(Step),*Pos.ToString(),*Eye.ToString());
@@ -508,8 +555,214 @@ void AOrcenFighter::RunCameraTest()
             Expect(DeskWalk.bExited && DeskWalk.bContinuous && !IsUnderLowCover() &&
                 FVector::Dist2D(Pos,Eye) > 140. && VisibleBody() && ClearCamera(),
                 TEXT("backing out restores third-person distance smoothly without a view cut"));
+            SetCrouchedStance(false);
+            Place(OrcenGallery::LadderFoot(),FRotator(0.,180.,0.));
+            // Look into the formerly forbidden yaw range before taking the first grip.
+            PC->SetControlRotation(FRotator(-13.,0.,0.));
+            Next(EConfined::LadderSetup);
+            break;
+        case EConfined::LadderSetup:
+            if (Age<.15f) break;
+            Expect(AvailableTraversal()==EOrcenTraversal::LadderUp,TEXT("ladder offers a mount while looking away from it"));
+            Orbit.LastControl = PC->GetControlRotation().Yaw;
+            Orbit.LastView = Aim.Yaw;
+            Send(EKeys::SpaceBar,1.f,IE_Pressed);
+            Send(EKeys::SpaceBar,0.f,IE_Released);
+            Send(EKeys::Gamepad_RightX,1.f);
+            Next(EConfined::LadderMount);
+            break;
+        case EConfined::LadderMount:
+            SampleOrbit(Orbit.MountControl,Orbit.MountView);
+            Send(EKeys::Gamepad_RightX,1.f);
+            if (!IsOnLadder() || bLadderMounting) break;
+            Orbit.Grip = Pos;
+            Orbit.GripFacing = GetActorRotation().Yaw;
+            Orbit.LastPhase = LadderPhase;
+            Next(EConfined::LadderHold);
+            break;
+        case EConfined::LadderHold:
+            SampleOrbit(Orbit.HoldControl,Orbit.HoldView);
+            Orbit.bStill &= IsOnLadder() && Pos.Equals(Orbit.Grip,.2) && LadderFacingHeld() &&
+                FMath::IsNearlyEqual(LadderPhase,Orbit.LastPhase,.001f);
+            Orbit.bAtTopStop |= Pitch>=T.LookUpLimit-.12 && VisiblePitch>=T.LookUpLimit-.12;
+            Orbit.bAtBottomStop |= Pitch<=-T.LookDownLimit+.12 && VisiblePitch<=-T.LookDownLimit+.12;
+            Send(EKeys::Gamepad_RightX,1.f);
+            Send(EKeys::Gamepad_RightY,Age<.8f ? 1.f : -1.f);
+            if (Age<.22f+370.f/(165.f*T.CameraSensitivity)) break;
+            Expect(Orbit.HoldControl>360. && Orbit.HoldView>360. && Orbit.bStill,
+                TEXT("stick turns the actual view through 360 degrees on a stationary grip without steering the pawn"));
+            Expect(Orbit.bAtTopStop && Orbit.bAtBottomStop,TEXT("the ladder view retains both pitch stops"));
+            Send(EKeys::Gamepad_RightY,0.f);
+            Send(EKeys::Gamepad_LeftY,.65f);
+            Next(EConfined::LadderClimb);
+            break;
+        case EConfined::LadderClimb:
+        {
+            const double Before = Orbit.ClimbView;
+            SampleOrbit(Orbit.ClimbControl,Orbit.ClimbView);
+            if (LadderExit) Orbit.ExitView += Orbit.ClimbView-Before;
+            if (IsOnLadder())
+            {
+                Orbit.bAscending &= LadderPhase>=Orbit.LastPhase-.001f && LadderFacingHeld() &&
+                    FMath::Abs(Pos.Y-OrcenGallery::LadderY)<2. && Traversal()==EOrcenTraversal::LadderUp;
+                Orbit.LastPhase = LadderPhase;
+                Send(EKeys::Gamepad_RightX,1.f);
+                Send(EKeys::Gamepad_LeftY,.65f);
+                break;
+            }
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST ladder yaw travel mount %.1f/%.1f, hold %.1f/%.1f, climb %.1f/%.1f, exit %.1f"),
+                Orbit.MountControl,Orbit.MountView,Orbit.HoldControl,Orbit.HoldView,Orbit.ClimbControl,Orbit.ClimbView,Orbit.ExitView);
+            Expect(Orbit.bContinuous && Orbit.MountControl>15. && Orbit.MountView>15. && Orbit.ExitView>30.,
+                TEXT("mounting, holding, climbing, and dismounting follow full horizontal stick input"));
+            Expect(Orbit.ClimbControl>360. && Orbit.ClimbView>360. && Orbit.bAscending &&
+                Pos.Equals(OrcenGallery::LadderTop(),3.) && GetCharacterMovement()->IsMovingOnGround(),
+                TEXT("a full camera orbit during ascent neither turns the pawn nor reverses the climb to the gallery"));
+            Send(EKeys::Gamepad_RightX,0.f);
+            Send(EKeys::Gamepad_LeftY,0.f);
+            Next(EConfined::LadderFightSetup);
+            break;
+        }
+        case EConfined::LadderFightSetup:
+            T.bEnableAI = false;
+            Place(OrcenGallery::LadderFoot(),FRotator(-13.,180.,0.));
+            Send(EKeys::SpaceBar,1.f,IE_Pressed);
+            Send(EKeys::SpaceBar,0.f,IE_Released);
+            Next(EConfined::LadderFightMount);
+            break;
+        case EConfined::LadderFightMount:
+            if (!IsOnLadder() || bLadderMounting) break;
+            if (Pos.Z < OrcenGallery::GalleryStandOffset+OrcenGallery::DeckZ*.5)
+            {
+                Send(EKeys::Gamepad_LeftY,.7f);
+                break;
+            }
+            Send(EKeys::Gamepad_LeftY,0.f);
+            Next(EConfined::LadderFightRecenter);
+            break;
+        case EConfined::LadderFightRecenter:
+            if (Age < .15f) break;
+            PC->FlushPressedKeys();
+            for (const FKey& Key : {EKeys::MouseX,EKeys::MouseY,EKeys::Gamepad_RightX,EKeys::Gamepad_RightY,EKeys::Gamepad_LeftY})
+            {
+                if (FKeyState* State = PC->PlayerInput->GetKeyState(Key))
+                    State->Value = State->RawValue = State->RawValueAccumulator = FVector::ZeroVector;
+            }
+            PC->SetControlRotation(FRotator(-13.,180.,0.));
+            Next(EConfined::LadderFightBaseline);
+            break;
+        case EConfined::LadderFightBaseline:
+        {
+            if (Age < .35f) break;
+            FightView.Pawn = Pos;
+            FightView.Eye = Eye;
+            FightView.Aim = Aim;
+            FightView.Control = PC->GetControlRotation();
+            FightView.Facing = GetActorRotation();
+            FightView.Phase = LadderPhase;
+            Expect(IsOnLadder() && !LadderExit && !bLadderMounting && ClearCamera() && VisibleBody() &&
+                FMath::Abs(VisiblePitch+13.)<.15 && FVector::Dist2D(Pos,Eye)>160.,
+                TEXT("the isolated ladder grip has a clear third-person view at normal pitch"));
+
+            // Stage a nearly mounted opponent below and one beginning the
+            // top transition, with room for all three climbing capsules.
+            const auto StageFoe = [&](int32 EnemyKind, double Gap)
+            {
+                const FVector Contact = Pos+FVector(0.,0.,Gap);
+                FActorSpawnParameters Spawn;
+                Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+                auto* Foe = World->SpawnActor<AOrcenFighter>(Contact,GetActorRotation(),Spawn);
+                if (!Foe) return Foe;
+                Foe->InitializeEnemy(EnemyKind,FVector::ZeroVector);
+                Foe->SetActorTickEnabled(false);
+                Foe->CommitClimb(ClimbPath);
+                Foe->bLadderMounting = false;
+                Foe->LadderPhase = .1f+.74f*float((Contact.Z-OrcenGallery::GalleryStandOffset)/
+                    (OrcenGallery::DeckZ+OrcenGallery::LipClearance));
+                return Foe;
+            };
+            FightView.Above = StageFoe(1,198.);
+            FightView.Below = StageFoe(2,-198.);
+            AOrcenFighter* Above = FightView.Above.Get();
+            AOrcenFighter* Below = FightView.Below.Get();
+            const bool bReachable = CanHitOnLadder(Above) && CanHitOnLadder(Below) && LadderTarget() &&
+                Above->CanHitOnLadder(this) && Below->CanHitOnLadder(this);
+            Expect(bReachable,TEXT("reachable ladder opponents bracket the stationary grip"));
+            if (bReachable)
+            {
+                Above->BeginLadderAttack();
+                Below->BeginLadderAttack();
+                Above->AdvanceLadderFight(.20f);
+                Below->AdvanceLadderFight(.20f);
+            }
+            Expect(bReachable && Above->LadderAttackDirection()<0 && Below->LadderAttackDirection()>0,
+                TEXT("both opponents begin real attack windups toward the player"));
+            Next(EConfined::LadderFightView);
+            break;
+        }
+        case EConfined::LadderFightView:
+        {
+            const double Shift = FVector::Dist(Eye,FightView.Eye);
+            const double Steer = (Aim-FightView.Aim).GetNormalized().GetManhattanDistance(FRotator::ZeroRotator);
+            FightView.MaxShift = FMath::Max(FightView.MaxShift,Shift);
+            FightView.MaxSteer = FMath::Max(FightView.MaxSteer,Steer);
+            FightView.bStable &= Pos.Equals(FightView.Pawn,.2) && IsOnLadder() && !LadderExit &&
+                FMath::IsNearlyEqual(LadderPhase,FightView.Phase,.001f) && GetActorRotation().Equals(FightView.Facing,.1) &&
+                PC->GetControlRotation().Equals(FightView.Control,.1) && ClearCamera() && VisibleBody();
+            if (Age < .32f) break;
+
+            int32 Width = 0, Height = 0;
+            PC->GetViewportSize(Width,Height);
+            FCollisionQueryParams FramingQuery = Query;
+            if (FightView.Above.IsValid()) FramingQuery.AddIgnoredActor(FightView.Above.Get());
+            if (FightView.Below.IsValid()) FramingQuery.AddIgnoredActor(FightView.Below.Get());
+            const bool bHasViewport = Width > 0 && Height > 0;
+            const double Frustum = FMath::Tan(FMath::DegreesToRadians(PC->PlayerCameraManager->GetFOVAngle()*.5));
+            const auto Project = [&](FVector Point,FVector2D& Screen)
+            {
+                if (bHasViewport)
+                {
+                    if (!PC->ProjectWorldLocationToScreen(Point,Screen,true)) return false;
+                    Screen = FVector2D(Screen.X/Width,Screen.Y/Height);
+                }
+                else
+                {
+                    const FVector Local = Aim.UnrotateVector(Point-Eye);
+                    if (Local.X <= 0.) return false;
+                    // NullRHI has no viewport. Use a 16:9 frustum with the live horizontal FOV.
+                    const double HalfWidth = Local.X*Frustum;
+                    Screen = FVector2D(.5+.5*Local.Y/HalfWidth,.5-.5*Local.Z*(16./9.)/HalfWidth);
+                }
+                return Screen.X>=0. && Screen.X<=1. && Screen.Y>=0. && Screen.Y<=1.;
+            };
+            const auto LogFraming = [&](const TCHAR* Label,const AOrcenFighter* Fighter)
+            {
+                if (!Fighter) return false;
+                const auto* FighterBody = Fighter->FindComponentByClass<UPoseableMeshComponent>();
+                const FVector At = Fighter->GetActorLocation();
+                const FVector Chest = FighterBody && FighterBody->DoesSocketExist(TEXT("spine_03")) ?
+                    FighterBody->GetSocketLocation(TEXT("spine_03")) : At+FVector(0.,0.,35.);
+                const FVector Head = FighterBody && FighterBody->DoesSocketExist(TEXT("head")) ?
+                    FighterBody->GetSocketLocation(TEXT("head")) : At+FVector(0.,0.,60.);
+                FVector2D ChestScreen(-1.,-1.), HeadScreen(-1.,-1.);
+                const bool bChestInFrame = Project(Chest,ChestScreen), bHeadInFrame = Project(Head,HeadScreen);
+                const bool bChestClear = !World->LineTraceTestByChannel(Eye,Chest,ECC_Visibility,FramingQuery);
+                UE_LOG(LogTemp,Display,TEXT("Ladder framing %s distance %.1f cm, chest UV %s in frame %d clear %d, head UV %s in frame %d"),
+                    Label,FVector::Dist(Eye,Chest),*ChestScreen.ToString(),bChestInFrame,bChestClear,*HeadScreen.ToString(),bHeadInFrame);
+                return bChestInFrame && bChestClear;
+            };
+            const bool bUpperFramed = LogFraming(TEXT("upper"),FightView.Above.Get());
+            LogFraming(TEXT("player"),this);
+            const bool bLowerFramed = LogFraming(TEXT("lower"),FightView.Below.Get());
+            UE_LOG(LogTemp,Display,TEXT("Ladder framing viewport %dx%d, eye offset %s, aim %s, largest combat shift %.2f cm / %.2f deg"),
+                Width,Height,*(Eye-Pos).ToString(),*Aim.ToString(),FightView.MaxShift,FightView.MaxSteer);
+            Expect(FightView.bStable && FightView.MaxShift < 1. && FightView.MaxSteer < .15,
+                TEXT("reachable opponents and their windups do not shift the settled camera, aim, or grip"));
+            Expect(bUpperFramed && bLowerFramed,
+                TEXT("the settled default ladder view frames both opponents' torsos with clear sight"));
+            Capture(TEXT("ladder-combat"));
             Next(EConfined::Done);
             break;
+        }
         case EConfined::Done:
             if (Age < .15f) break;
             Finish();

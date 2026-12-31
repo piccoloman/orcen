@@ -10,6 +10,7 @@
     { "Name": "AndroidFileServer", "Enabled": false },
     { "Name": "PythonScriptPlugin", "Enabled": true, "TargetAllowList": ["Editor"] },
     { "Name": "ControlRig", "Enabled": true },
-    { "Name": "FullBodyIK", "Enabled": true }
+    { "Name": "FullBodyIK", "Enabled": true },
+    { "Name": "ProceduralMeshComponent", "Enabled": true }
   ]
 }

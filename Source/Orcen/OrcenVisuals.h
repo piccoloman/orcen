@@ -47,6 +47,8 @@ private:
     float WalkAlpha = 0.f;
     float SprintAlpha = 0.f;
     float HealAlpha = 0.f;
+    bool bOnLadderLastTick = false;
+    float LadderCrouchAlpha = 0.f;
     float LadderRest = 0.f;
     float RestingRung = 0.f;
     FVector PreviousLocation = FVector::ZeroVector;

@@ -21,6 +21,7 @@ Run commands from the directory containing [Orcen.uproject](../Orcen.uproject). 
 | Command | Result |
 | --- | --- |
 | `./play.sh` | Launch the latest verified checkpoint. |
+| `./play.sh --hills` | Play the alternate hills encounter using the latest verified checkpoint. Combine with `--live` to use the current compiled workspace. |
 | `./play.sh --checkpoint` | Build, copy runtime files, run all suites and promote the new checkpoint on success. |
 | `./play.sh --live` | Launch the current compiled workspace directly. |
 | `./play.sh --verbose` | Show Unreal's full console output during play. Works with `--live` too. |
@@ -28,6 +29,8 @@ Run commands from the directory containing [Orcen.uproject](../Orcen.uproject). 
 | `./play.sh --smoke` | Verify the configured roster, the tuning menu and the west gate spawn before and after restart. |
 | `./play.sh --test` | Test a copy of the compiled workspace without changing the playable checkpoint. |
 | `./play.sh -OrcenOverview` | Inspect the courtyard from directly above with the HUD hidden. The west gate is on the left. |
+
+The hills encounter has its own fixed roster. Restart from the menu to reload the hills, or launch without `--hills` to return to the abbey.
 
 Each checkpoint lives under `Saved/Play/`. The launcher reads `Saved/Play/current` at startup. You can keep playing the previous build while another compiles. Relaunch to pick up the new version. Remove old copies only when no session is using them.
 
@@ -121,6 +124,7 @@ Each scenario exits automatically.
 | `./play.sh -OrcenLadderTest` | Fight through occupied landings and trade blows with a guard on the same ladder. |
 | `./play.sh -OrcenClimbTest` | Climb both choir tiers, watch a sentry pursue up the steps and see a guard climb an occupied tomb. |
 | `./play.sh -OrcenLowCoverTest` | Test sightlines, pursuit, melee and takedowns under cover. Check that the same guard takes the tunnel or goes around as crouch speed changes. |
+| `./play.sh -OrcenHillsTest` | Check ground support, pursuit and shared search across a crest. Confirm that hidden ground counts only after a guard sees it. Look for `ORCEN_HILLS_TEST PASS` in the log. |
 | `./play.sh -OrcenControlsTest` | Exercise the controller, keyboard and mouse bindings. |
 | `./play.sh -OrcenCameraTest` | Check camera pitch limits and response to held input. |
 

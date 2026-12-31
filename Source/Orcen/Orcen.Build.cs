@@ -10,7 +10,7 @@ public class Orcen : ModuleRules
             "Slate", "SlateCore", "UMG", "AnimGraphRuntime", "AnimationCore"
         });
         PrivateDependencyModuleNames.AddRange(new[] {
-            "Json", "RenderCore", "RHI", "ImageWrapper", "ImageCore", "MovieSceneCapture"
+            "Json", "RenderCore", "RHI", "ImageWrapper", "ImageCore", "MovieSceneCapture", "ProceduralMeshComponent"
         });
     }
 }

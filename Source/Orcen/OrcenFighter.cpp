@@ -1,6 +1,7 @@
 #include "OrcenFighter.h"
 #include "OrcenGameMode.h"
 #include "OrcenArena.h"
+#include "OrcenHills.h"
 #include "OrcenRecorder.h"
 #include "OrcenSearchCoverage.h"
 #include "OrcenVision.h"
@@ -150,6 +151,11 @@ void AOrcenFighter::InitializeEnemy(int32 EnemyKind, FVector PatrolOffset)
     HP = MaxHP = OrcenCombat::HealthFor(Kind);
     Home = GetActorLocation();
     PatrolEnd = Home + PatrolOffset;
+    if (OrcenHills::Enabled())
+    {
+        Home.Z = OrcenHills::Height(Home)+OrcenGallery::GalleryStandOffset;
+        PatrolEnd.Z = OrcenHills::Height(PatrolEnd)+OrcenGallery::GalleryStandOffset;
+    }
     HomeFacing = GetActorRotation();
     LastKnown = ApproachPoint = Home;
     if (IsPriest())
@@ -640,30 +646,12 @@ void AOrcenFighter::MoveAndLook(float Dt)
     APlayerController* PC = Cast<APlayerController>(GetController());
     if (!PC) return;
     const FOrcenTuning& T = OrcenTuning();
-    // Frame the span of the fight without steering the player's view.
-    // Include both sides even when the stick is selecting a single foe.
-    float High = 0.f, Low = 0.f;
-    if (IsOnLadder())
-    {
-        for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
-        {
-            if (!CanHitOnLadder(*It)) continue;
-            const float Rise = It->GetActorLocation().Z - GetActorLocation().Z;
-            High = FMath::Max(High, Rise);
-            Low = FMath::Min(Low, Rise);
-        }
-    }
-    const float Span = High - Low;
-    const float Lift = .5f*(High+Low) - 32.f*FMath::SmoothStep(0.f,100.f,Span);
-    const float Pullback = FMath::Min(245.f,.85f*Span);
-    LadderCameraLift = FMath::FInterpTo(LadderCameraLift,Lift,Dt,8.f);
-    LadderCameraPullback = FMath::FInterpTo(LadderCameraPullback,Pullback,Dt,8.f);
     // Clear the coping with the entire spring arm probe at level pitch.
     // Blend by altitude so walking past a gap never changes the framing.
     constexpr double BaseOffset = 48.;
     const double ExtraHeight = FMath::Max(0., OrcenGallery::RailHeight + Boom->ProbeSize + 2.
         - OrcenGallery::GalleryStandOffset - BaseOffset);
-    const double DeckBlend = FMath::SmoothStep(OrcenGallery::DeckZ - OrcenGallery::RailHeight,
+    const double DeckBlend = OrcenHills::Enabled() ? 0. : FMath::SmoothStep(OrcenGallery::DeckZ - OrcenGallery::RailHeight,
         OrcenGallery::DeckZ, GetActorLocation().Z - OrcenGallery::GalleryStandOffset);
     // Select cover from the moving capsule, independent of the aim. Only
     // anticipate nearby roof entry in the actual direction of travel.
@@ -700,13 +688,19 @@ void AOrcenFighter::MoveAndLook(float Dt)
     if (RoofBounds) CoverCameraRoof = RoofBounds;
     LowCoverBlend = FMath::FInterpConstantTo(LowCoverBlend,RoofBounds ? 1.f : 0.f,Dt,4.5f);
     if (LowCoverBlend <= 0.f) CoverCameraRoof.Reset();
-    Boom->TargetOffset.Z = FMath::Lerp(BaseOffset+DeckBlend*ExtraHeight+LadderCameraLift,
+    Boom->TargetOffset.Z = FMath::Lerp(BaseOffset+DeckBlend*ExtraHeight,
         4.,FMath::SmoothStep(0.,1.,double(LowCoverBlend)));
-    if (ClimbPath.Mode != EOrcenTraversal::Vault) Boom->TargetArmLength = T.CameraDistance + LadderCameraPullback;
+
+    // Widen the ladder view enough to frame either side of the player
+    // at normal pitch. Blend by traversal state, independent of opponents.
+    const float LadderView = IsOnLadder() ? 1.f : 0.f;
+    LadderViewBlend = FMath::FInterpConstantTo(LadderViewBlend,LadderView,Dt,2.5f);
+    const float FollowDistance = T.CameraDistance * FMath::Lerp(1.f,1.7f,FMath::SmoothStep(0.f,1.f,LadderViewBlend));
+    if (ClimbPath.Mode != EOrcenTraversal::Vault) Boom->TargetArmLength = FollowDistance;
     else if (IsClimbing())
     {
         const float Alpha = FMath::SmoothStep(.2f, 1.f, ActionProgress());
-        Boom->TargetArmLength = FMath::Lerp(T.CameraDistance,FMath::Min(240.f,T.CameraDistance),Alpha);
+        Boom->TargetArmLength = FMath::Lerp(FollowDistance,FMath::Min(240.f,FollowDistance),Alpha);
     }
     else if (IsAirborne())
     {
@@ -720,12 +714,12 @@ void AOrcenFighter::MoveAndLook(float Dt)
         const double Pitch = FMath::DegreesToRadians(PC->GetControlRotation().Pitch);
         const double Horizontal = FMath::Sqrt(FMath::Max(0.,Room*Room - Boom->SocketOffset.Y*Boom->SocketOffset.Y));
         const double Inside = FMath::Clamp(Horizontal/FMath::Max(.7,FMath::Cos(Pitch)), 96., 200.);
-        Boom->TargetArmLength = FMath::Min(double(T.CameraDistance),FMath::Lerp(240.,Inside,Blend));
+        Boom->TargetArmLength = FMath::Min(double(FollowDistance),FMath::Lerp(240.,Inside,Blend));
     }
     else
     {
-        Boom->TargetArmLength = FMath::FInterpConstantTo(Boom->TargetArmLength,T.CameraDistance,Dt,460.f);
-        if (FMath::IsNearlyEqual(Boom->TargetArmLength,T.CameraDistance)) ClimbPath.Mode = EOrcenTraversal::None;
+        Boom->TargetArmLength = FMath::FInterpConstantTo(Boom->TargetArmLength,FollowDistance,Dt,460.f);
+        if (FMath::IsNearlyEqual(Boom->TargetArmLength,FollowDistance)) ClimbPath.Mode = EOrcenTraversal::None;
     }
     Camera->SetFieldOfView(T.CameraFOV);
     FRotator View = PC->GetControlRotation();
@@ -748,21 +742,6 @@ void AOrcenFighter::MoveAndLook(float Dt)
     const double Room = StickY > 0.f ? T.LookUpLimit - View.Pitch : T.LookDownLimit + View.Pitch;
     const double Ease = .3 + .7 * FMath::Clamp(Room / 6., 0., 1.);
     View.Pitch += (MouseY + 120.f * Dt * StickY * Ease) * T.CameraSensitivity * T.VerticalSensitivity;
-    if (IsOnLadder())
-    {
-        // Swing clear of the deck during the mount. On the rungs,
-        // leave pitch free so the player can watch the patrol above.
-        const double Yaw = FRotator::NormalizeAxis(View.Yaw);
-        if (bLadderMounting || LadderExit)
-        {
-            const double Outside = FMath::Abs(Yaw)<128. ? (Yaw<0. ? -137. : 137.) : Yaw;
-            View = FMath::RInterpTo(View, FRotator(-12.,Outside,0.), Dt, 8.f);
-        }
-        else if (FMath::Abs(Yaw)<100.)
-            View.Yaw = Yaw<0. ? -100. : 100.;
-    }
-    else if (Traversal() == EOrcenTraversal::Vault)
-        View.Pitch = FMath::FInterpTo(View.Pitch, -28., Dt, 6.);
     View.Pitch = FMath::Clamp(View.Pitch, -double(T.LookDownLimit), double(T.LookUpLimit));
     PC->SetControlRotation(View);
     // Keep hit feedback inside the same limits without changing aim or movement.
@@ -820,6 +799,8 @@ void AOrcenFighter::Tick(float Dt)
     if (bRunCoverTest && !Kind && IsPlayerControlled()) RunCoverTest();
     static const bool bRunStairTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenStairTest"));
     if (bRunStairTest && !Kind && IsPlayerControlled()) RunStairTest();
+    static const bool bRunHillsTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenHillsTest"));
+    if (bRunHillsTest && !Kind && IsPlayerControlled()) RunHillsTest();
     static const bool bRunLowCoverTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenLowCoverTest"));
     if (bRunLowCoverTest && !Kind && IsPlayerControlled()) RunLowCoverTest();
     static const bool bRunCrowdTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenCrowdTest"));
@@ -1886,6 +1867,92 @@ namespace OrcenRoutes
         if (Path.IsEmpty() || Path.Last() != Point) Path.Add(Point);
     }
 
+    static FVector HillCenter(FVector Point)
+    {
+        Point.Z = OrcenHills::Height(Point) + 98.;
+        return Point;
+    }
+
+    static FVector HillDestination(FVector Point)
+    {
+        // Leave the fighter's footprint inside the courtyard walls.
+        Point.X = FMath::Clamp(Point.X,-2350.,2350.);
+        Point.Y = FMath::Clamp(Point.Y,-1660.,1660.);
+        return HillCenter(Point);
+    }
+
+    static FCollisionQueryParams HillObstacleQuery(UWorld* World)
+    {
+        static TWeakObjectPtr<UWorld> CachedWorld;
+        static TWeakObjectPtr<UPrimitiveComponent> Terrain;
+        if (CachedWorld.Get() != World)
+        {
+            CachedWorld = World;
+            Terrain.Reset();
+            for (TActorIterator<AActor> It(World); It && !Terrain.IsValid(); ++It)
+                for (UPrimitiveComponent* Component : TInlineComponentArray<UPrimitiveComponent*>(*It))
+                    if (Component->ComponentHasTag(TEXT("OrcenHillTerrain")))
+                    {
+                        Terrain = Component;
+                        break;
+                    }
+        }
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenHillObstacles),false);
+        // The heightfield supplies the route's walkable surface. Still test
+        // the real walls and other objects independently of that surface.
+        if (Terrain.IsValid()) Query.AddIgnoredComponent(Terrain.Get());
+        return Query;
+    }
+
+    static double HillWalk(UWorld* World, FVector From, FVector To, TArray<FVector>* Path = nullptr)
+    {
+        const auto Inside = [](FVector Point)
+        {
+            return !Point.ContainsNaN() && FMath::Abs(Point.X) <= 2362. && FMath::Abs(Point.Y) <= 1662.;
+        };
+        if (!Inside(From) || !Inside(To)) return DBL_MAX;
+        const int32 Segments = FMath::Max(1,FMath::CeilToInt(FVector::Dist2D(From,To)/80.));
+        TArray<FVector,TInlineAllocator<32>> GroundPath;
+        GroundPath.Add(HillCenter(From));
+        double Low = GroundPath[0].Z, High = Low;
+        double Length = 0.;
+        for (int32 I=1; I<=Segments; ++I)
+        {
+            const FVector Point = HillCenter(FMath::Lerp(From,To,double(I)/Segments));
+            Length += FVector::Dist(GroundPath.Last(),Point);
+            Low = FMath::Min(Low,Point.Z);
+            High = FMath::Max(High,Point.Z);
+            GroundPath.Add(Point);
+        }
+        if (World)
+        {
+            const auto Query = HillObstacleQuery(World);
+            constexpr float Radius = 38.f, HalfHeight = 83.f;
+            const auto Overlaps = [&](FVector A, FVector B, FCollisionShape Shape)
+            {
+                return A.Equals(B) ? World->OverlapBlockingTestByChannel(A,FQuat::Identity,ECC_Camera,Shape,Query) :
+                    World->SweepTestByChannel(A,B,FQuat::Identity,ECC_Camera,Shape,Query);
+            };
+            // Most routes contain no obstacles. Use one swept envelope for
+            // the whole path, checking its segments only near a possible hit.
+            FVector A = From, B = To;
+            A.Z = B.Z = (Low+High)*.5;
+            if (Overlaps(A,B,FCollisionShape::MakeCapsule(Radius,HalfHeight+(High-Low)*.5)))
+            {
+                const auto Shape = FCollisionShape::MakeCapsule(Radius,HalfHeight);
+                for (int32 I=1; I<GroundPath.Num(); ++I)
+                    if (Overlaps(GroundPath[I-1],GroundPath[I],Shape)) return DBL_MAX;
+            }
+        }
+        if (Path)
+        {
+            AddPathPoint(*Path,From);
+            for (int32 I=1; I<Segments; ++I) AddPathPoint(*Path,GroundPath[I]);
+            AddPathPoint(*Path,To);
+        }
+        return Length;
+    }
+
     static double Slowdown(double Speed)
     {
         return FMath::Max(0., Speed / FMath::Max(1.f,OrcenTuning().CrouchSpeed) - 1.);
@@ -1955,7 +2022,9 @@ namespace OrcenRoutes
 
     double DirectCost(UWorld* World, FVector From, FVector To, double Speed)
     {
-        if (!(Speed>0.) || !FMath::IsFinite(Speed) || (World && !Clear(World,From,To,true))) return DBL_MAX;
+        if (!(Speed>0.) || !FMath::IsFinite(Speed)) return DBL_MAX;
+        if (OrcenHills::Enabled()) return HillWalk(World,From,To);
+        if (World && !Clear(World,From,To,true)) return DBL_MAX;
         const double Extra = Slowdown(Speed);
         return Extra > 0. ? Measure(World,From,To).Cost(Extra) : FVector::Dist2D(From,To);
     }
@@ -1982,6 +2051,7 @@ namespace OrcenRoutes
     // geometry used for movement and cache connections between cover corners.
     bool Clear(UWorld* World, FVector From, FVector To, bool bAllowCrouch)
     {
+        if (OrcenHills::Enabled()) return HillWalk(World,From,To) != DBL_MAX;
         using namespace OrcenGallery;
         if (Contains(From) != Contains(To) && !StairSide(From) && !StairSide(To)) return false;
         if (Contains(From) && Contains(To))
@@ -2290,6 +2360,11 @@ namespace OrcenRoutes
 
     const TArray<FVector>& GetCorners(UWorld* World, bool bGallery)
     {
+        if (OrcenHills::Enabled())
+        {
+            static const TArray<FVector> NoObstacles;
+            return NoObstacles;
+        }
         return GetMap(World,bGallery).Corners;
     }
 
@@ -2297,6 +2372,12 @@ namespace OrcenRoutes
     {
         if (First) *First = From;
         if (!(Speed > 0.) || !FMath::IsFinite(Speed)) return DBL_MAX;
+        if (OrcenHills::Enabled())
+        {
+            const double Distance = HillWalk(World,From,To,Path);
+            if (First && Distance != DBL_MAX) *First = HillCenter(To);
+            return Distance;
+        }
         const double Direct = DirectCost(World,From,To,Speed);
         if (!World || Direct <= FVector::Dist2D(From,To))
         {
@@ -2432,6 +2513,7 @@ namespace OrcenGallery
     double TravelDistance(UWorld* World, FVector From, FVector To, double Speed, bool bAllowLadder)
     {
         if (!(Speed > 0.) || !FMath::IsFinite(Speed)) return DBL_MAX;
+        if (OrcenHills::Enabled()) return OrcenRoutes::WalkingDistance(World,From,To,Speed);
         const int32 Here = StairSide(From), There = StairSide(To);
         auto FlightTime = [Speed](int32 Id, FVector Start, FVector End)
         {
@@ -2512,6 +2594,7 @@ namespace OrcenRoutes
         Out.Reset();
         if (!World || !(Speed > 0.) || !FMath::IsFinite(Speed) || From.ContainsNaN() || To.ContainsNaN())
             return false;
+        if (OrcenHills::Enabled()) return HillWalk(World,From,To,&Out) != DBL_MAX;
         const int32 Here = StairSide(From), There = StairSide(To);
         const bool bFromDeck = Contains(From), bToDeck = Contains(To);
         if (Here && Here == There)
@@ -2692,11 +2775,19 @@ bool AOrcenFighter::GalleryRoute(FVector& Goal, float& Speed, bool& bTurn, float
 void AOrcenFighter::GoTowards(FVector Goal, float Dt, float Speed, bool bTurn)
 {
     const FVector Pos = GetActorLocation();
+    const bool bHills = OrcenHills::Enabled();
+    if (bHills)
+    {
+        // Character movement follows the walkable floor and sweeps against
+        // walls. A higher destination is never a vault or a stair here.
+        Goal = OrcenRoutes::HillDestination(Goal);
+        ActivePassage = 0;
+    }
     // The corner graph treats a raised structure as one solid footprint.
     // Approach the foot of its stairs on the floor, then follow the treads
     // using CharacterMovement's swept steps, keeping off the exposed edges.
     using namespace OrcenDais;
-    bool bFollowSurface = GalleryRoute(Goal, Speed, bTurn, Dt);
+    bool bFollowSurface = bHills || GalleryRoute(Goal, Speed, bTurn, Dt);
     if (IsOnLadder()) return;
     const bool bOnDais = Height(Pos) > 0. && Pos.Z > 110.;
     const bool bToDais = Height(Goal) > 0. && Goal.Z > 110.;
@@ -2763,7 +2854,7 @@ void AOrcenFighter::GoTowards(FVector Goal, float Dt, float Speed, bool bTurn)
         if (FVector::Dist2D(Pos, Goal) < 2.) return;
         Speed = FMath::Min(Speed, 100.f);
     }
-    else if (FVector::Dist(Pos, Goal) < 25.) return;
+    else if ((bHills ? FVector::Dist2D(Pos,Goal) : FVector::Dist(Pos,Goal)) < 25.) return;
     RouteRefresh -= Dt;
     if (bFollowSurface || OrcenRoutes::Clear(GetWorld(), Pos, Goal))
     {
@@ -3272,20 +3363,22 @@ void AOrcenFighter::DebugSightOutline() const
     const FVector Forward = GetActorForwardVector().GetSafeNormal2D();
     const auto Params = OrcenCoverage::SightQuery(World);
     const APawn* Player = UGameplayStatics::GetPlayerPawn(this,0);
+    const bool bHills = OrcenHills::Enabled();
     // Draw one slice where the player can walk. A guard on a different level
     // still loses range to height and needs an open ray through the masonry.
-    const bool bGallery = Contains(Player ? Player->GetActorLocation() : Pos);
+    const bool bGallery = !bHills && Contains(Player ? Player->GetActorLocation() : Pos);
     const double LevelZ = GalleryStandOffset+(bGallery ? DeckZ : 0.);
     const FVector FloorOffset(0.,0.,GalleryStandOffset-4.);
     auto Project = [&](FVector Point)
     {
         Point.Z = LevelZ;
-        if (!bGallery) Point.Z += FMath::Max(OrcenDais::Height(Point),StairHeight(Point));
+        if (bHills) Point.Z += OrcenHills::Height(Point);
+        else if (!bGallery) Point.Z += FMath::Max(OrcenDais::Height(Point),StairHeight(Point));
         return Point;
     };
     auto InBounds = [&](const FVector& Point)
     {
-        return bGallery ? Contains(Point) : FMath::Abs(Point.X)<=OuterX && FMath::Abs(Point.Y)<=1750.;
+        return bGallery ? Contains(Point) : FMath::Abs(Point.X)<=OuterX && FMath::Abs(Point.Y)<=(bHills ? 1700. : 1750.);
     };
     const double SliceZ = Project(Player ? Player->GetActorLocation() : Pos).Z;
     constexpr struct { ECone Kind; FColor Color; } Styles[] = {
@@ -3300,11 +3393,24 @@ void AOrcenFighter::DebugSightOutline() const
         {
             return FMath::Sqrt(FMath::Max(0.,FMath::Square(Radius)-FMath::Square(Z-Pos.Z)));
         };
-        const double Reach = ReachAt(SliceZ);
+        const double Reach = bHills ? Radius : ReachAt(SliceZ);
         if (Reach<=1. || Cone.Angle<=0. || Cone.Rate<=0.) continue;
         const auto Rim = [&](double U)
         {
             const FVector Direction = Forward.RotateAngleAxis((U-.5)*Cone.Angle,FVector::UpVector);
+            if (bHills)
+            {
+                // Intersect the three-dimensional sight range with the
+                // changing grade in this direction.
+                double Near = 0., Far = Radius;
+                for (int32 I=0; I<10; ++I)
+                {
+                    const double Mid = (Near+Far)*.5;
+                    if (FVector::DistSquared(Pos,Project(Pos+Direction*Mid)) <= FMath::Square(Radius)) Near = Mid;
+                    else Far = Mid;
+                }
+                return Pos+Direction*Near;
+            }
             const FVector End = Project(Pos+Direction*Reach);
             return Pos+Direction*ReachAt(End.Z);
         };
@@ -3321,7 +3427,7 @@ void AOrcenFighter::DebugSightOutline() const
             {
                 const FVector B = Project(PointAt(double(I)/Steps));
                 const bool bB = Visible(B);
-                if ((bA || bB) && FMath::Abs(A.Z-B.Z)<=45.)
+                if ((bA || bB) && (bHills || FMath::Abs(A.Z-B.Z)<=45.))
                 {
                     FVector Start = A, End = B;
                     if (bA!=bB)
@@ -3344,14 +3450,17 @@ void AOrcenFighter::DebugSightOutline() const
         };
         // Cap sampling even at the largest tuning values. Traces along the
         // edges retain gaps where a tomb hides nearby ground but not the far rim.
-        const int32 SideSteps = FMath::Clamp(FMath::CeilToInt(Reach/105.),2,24);
+        const int32 SideSteps = bHills ? FMath::Clamp(FMath::CeilToInt(Reach/65.),2,40) :
+            FMath::Clamp(FMath::CeilToInt(Reach/105.),2,24);
         for (double Side : {0.,1.})
         {
             const FVector End = Rim(Side);
             TraceEdge(SideSteps,[&](double U) { return FMath::Lerp(Pos,End,U); });
         }
         const double Arc = Reach*FMath::DegreesToRadians(Cone.Angle);
-        TraceEdge(FMath::Clamp(FMath::CeilToInt(Arc/85.),5,30),Rim);
+        const int32 RimSteps = bHills ? FMath::Clamp(FMath::CeilToInt(Arc/65.),5,56) :
+            FMath::Clamp(FMath::CeilToInt(Arc/85.),5,30);
+        TraceEdge(RimSteps,Rim);
     }
 
     // Keep the heading marker on the guard's own level.
@@ -3361,9 +3470,11 @@ void AOrcenFighter::DebugSightOutline() const
         Tip = Hit.Location-Forward*2.;
     const float Wing = FMath::Min(18.f,float(FVector::Dist2D(Pos,Tip))*.25f);
     if (Wing<=1.f) return;
-    DrawDebugDirectionalArrow(World,Pos-FloorOffset,Tip-FloorOffset,FMath::Square(Wing),
+    const FVector ArrowStart = (bHills ? Project(Pos) : Pos)-FloorOffset;
+    const FVector ArrowTip = (bHills ? Project(Tip) : Tip)-FloorOffset;
+    DrawDebugDirectionalArrow(World,ArrowStart,ArrowTip,FMath::Square(Wing),
         FColor(24,29,35),false,0.f,0,6.f);
-    DrawDebugDirectionalArrow(World,Pos-FloorOffset+FVector(0,0,1.),Tip-FloorOffset+FVector(0,0,1.),
+    DrawDebugDirectionalArrow(World,ArrowStart+FVector(0,0,1.),ArrowTip+FVector(0,0,1.),
         FMath::Square(Wing),FColor::White,false,0.f,0,3.f);
 }
 
@@ -3371,6 +3482,7 @@ void AOrcenFighter::DebugSightOutline() const
 static void DrawSearchBoundary(UWorld* World, const OrcenCoverage::FSearchArea& Area, double Radius)
 {
     using namespace OrcenGallery;
+    const bool bHills = OrcenHills::Enabled();
     const FColor Edge(185,106,52);
     const FVector FloorOffset(0.,0.,93.);
     constexpr double Step = 40.;
@@ -3390,9 +3502,11 @@ static void DrawSearchBoundary(UWorld* World, const OrcenCoverage::FSearchArea& 
     struct FSample { FVector Point; bool bInside; };
     for (const bool bGallery : {false, true})
     {
+        if (bGallery && bHills) continue;
         auto Sample = [&](FVector Point)
         {
-            Point.Z = 98. + (bGallery ? DeckZ : OrcenDais::Height(Point) + StairHeight(Point));
+            Point.Z = 98. + (bHills ? OrcenHills::Height(Point) :
+                bGallery ? DeckZ : OrcenDais::Height(Point) + StairHeight(Point));
             return FSample{Point, Area.Contains(Point, Radius)};
         };
         auto Supported = [&](const FVector& Point)
@@ -3454,14 +3568,28 @@ void AOrcenFighter::DebugRender() const
         if (DebugCallUntil > GetWorld()->GetTimeSeconds())
             DrawDebugDirectionalArrow(GetWorld(),DebugCallFrom,DebugCallTo,50.f,FColor::Magenta,false,0.f,0,4.f);
         DebugSightOutline();
-        auto Ground = [](FVector Point)
+        const bool bHills = OrcenHills::Enabled();
+        auto Ground = [bHills](FVector Point)
         {
             // Reports and route points already include their surface height.
-            Point.Z -= 93.;
+            Point.Z = bHills ? OrcenHills::Height(Point)+5. : Point.Z-93.;
             return Point;
         };
         auto Ring = [&](FVector At, double Radius, int32 Segments, FColor Color)
         {
+            if (bHills)
+            {
+                const int32 Count = FMath::Max(Segments,FMath::CeilToInt(2.*UE_DOUBLE_PI*Radius/65.));
+                FVector Previous = Ground(At+FVector(Radius,0.,0.));
+                for (int32 I=1; I<=Count; ++I)
+                {
+                    const double Angle = 2.*UE_DOUBLE_PI*I/Count;
+                    const FVector Next = Ground(At+FVector(FMath::Cos(Angle)*Radius,FMath::Sin(Angle)*Radius,0.));
+                    DrawDebugLine(GetWorld(),Previous,Next,Color);
+                    Previous = Next;
+                }
+                return;
+            }
             DrawDebugCircle(GetWorld(), Ground(At), Radius, Segments, Color,
                 false, 0.f, 0, 0.f, FVector::ForwardVector, FVector::RightVector, false);
         };

@@ -18,18 +18,22 @@ verify_game() {
     local test="$2"
     local log="$folder/Saved/$test.log"
     local seconds=60
+    local encounter="Abbey courtyard"
     if [[ "$test" == Gallery || "$test" == Search || "$test" == Priest || "$test" == Stair || "$test" == Traversal ]]; then seconds=100; fi
     local args=(-benchmark -fps=60 "-benchmarkseconds=$seconds" "-Orcen${test}Test")
-    # Menu and Bystander exercise the configured encounter. Other scripted
-    # scenes rely on the abbey's original guard IDs and opening patrol routes.
-    if [[ "$test" != Menu && "$test" != Bystander ]]; then args+=(-OrcenDemoRoster); fi
+    # Most abbey fixtures rely on the original guard IDs and patrol routes.
+    case "$test" in
+        Hills) encounter=Hills ;;
+        Menu|Bystander) ;;
+        *) args+=(-OrcenDemoRoster) ;;
+    esac
     mkdir -p "$folder/Saved"
     "$engine/Binaries/Linux/UnrealEditor-Cmd" "$folder/Orcen.uproject" \
         -game -nullrhi -nosound -unattended -NoAnalytics -NoCrashDialog -NoSplash -NoTraceServer \
         -NoZenAutoLaunch '-DDC=(Local)' -LocalDataCachePath="$project_root/DerivedDataCache" \
         -DDC-ForceMemoryCache -NoCrashReportClient "$offline" \
         -stdout -FullStdOutLogOutput "${args[@]}" >"$log" 2>&1 || { grep -E "Fatal error|Ensure condition failed|Log[^:]+: Error:" "$log" || tail -60 "$log"; return 1; }
-    grep -F "Orcen | Abbey courtyard encounter started" "$log" || { grep -E "Fatal error|Ensure condition failed|Log[^:]+: Error:" "$log" || tail -60 "$log"; return 1; }
+    grep -F "Orcen | $encounter encounter started" "$log" || { grep -E "Fatal error|Ensure condition failed|Log[^:]+: Error:" "$log" || tail -60 "$log"; return 1; }
     if grep -E "Fatal error|Ensure condition failed|Log[^:]+: Error:" "$log"; then return 1; fi
     grep -F "ORCEN_${test^^}_TEST PASS" "$log"
 }
@@ -63,6 +67,7 @@ test_game() {
     verify_game "$1" Cover
     verify_game "$1" LowCover
     verify_game "$1" Crowd
+    verify_game "$1" Hills
 }
 
 snapshot_game() {
@@ -78,11 +83,13 @@ snapshot_game() {
 # The trace server inherits the terminal and outlives the game. Only allow
 # Unreal to start it when the caller explicitly requests tracing.
 trace=(-NoTraceServer)
+scene=()
 verbose=false
 args=()
 for arg in "$@"; do
     case "${arg,,}" in
         --verbose) verbose=true; continue ;;
+        --hills) scene=(-OrcenHills); continue ;;
         -stdout|-fullstdoutlogoutput) verbose=true ;;
         -trace*) trace=() ;;
     esac
@@ -125,7 +132,7 @@ rotate_launch_logs() {
 # Capture the full console once, without a second Orcen.log and backups.
 game=("$engine/Binaries/Linux/UnrealEditor" "$folder/Orcen.uproject" -game "$offline"
       "-OrcenPreset=$project_root/Saved/OrcenTuning.ini"
-      "-OrcenCaptureDir=$project_root/Saved/Captures" "${trace[@]}" "$@"
+      "-OrcenCaptureDir=$project_root/Saved/Captures" "${trace[@]}" "${scene[@]}" "$@"
       -NoDefaultLog -stdout -FullStdOutLogOutput)
 logs="$project_root/Saved/Logs"
 mkdir -p "$logs"

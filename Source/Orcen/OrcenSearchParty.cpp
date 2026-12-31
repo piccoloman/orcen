@@ -1,5 +1,6 @@
 #include "OrcenFighter.h"
 #include "OrcenArena.h"
+#include "OrcenHills.h"
 #include "OrcenRecorder.h"
 #include "OrcenSearchCoverage.h"
 #include "OrcenVision.h"
@@ -259,6 +260,7 @@ void AOrcenFighter::JoinSearch(TSharedPtr<FOrcenSearchParty> Incident, bool bBat
 static FVector ObservedApproach(const AOrcenFighter& Player)
 {
     FVector Point = Player.GetActorLocation();
+    if (OrcenHills::Enabled()) return OrcenCoverage::OnHillGround(Point);
     if (Player.IsOnLadder())
     {
         const bool bUp = Player.LadderInput() == 0.f ?
@@ -277,6 +279,7 @@ static FVector ObservedApproach(const AOrcenFighter& Player)
 
 static TOptional<FVector> ObservedStairExit(const AOrcenFighter& Player, FVector Point, FVector Motion)
 {
+    if (OrcenHills::Enabled()) return {};
     const auto* Movement = Player.GetCharacterMovement();
     if (!Movement->IsMovingOnGround() || Player.IsClimbing() || Motion.SizeSquared2D() <= 100.) return {};
     const int32 Side = OrcenGallery::StairSide(Point);
@@ -723,7 +726,8 @@ void AOrcenFighter::InvestigateBody(AOrcenFighter* Player, AOrcenFighter* Body, 
         Incident = MakeShared<FOrcenSearchParty>();
         Incident->Id = Player->NextPartyId++;
         Incident->Body = Body;
-        Incident->Point = Incident->Approach = Point;
+        Incident->Point = Point;
+        Incident->Approach = OrcenHills::Enabled() ? OrcenCoverage::OnHillGround(Point) : Point;
         Incident->Direction = (Incident->Point - GetActorLocation()).GetSafeNormal2D();
         Body->ActiveReportWeak = Incident;
     }
@@ -796,7 +800,8 @@ void AOrcenFighter::Investigate(FVector Point)
 {
     if (bAlerted || bSearching || !IsAlive()) return;
     bSearching = true;
-    LastKnown = ApproachPoint = Point;
+    LastKnown = Point;
+    ApproachPoint = OrcenHills::Enabled() ? OrcenCoverage::OnHillGround(Point) : Point;
     SearchHeading = (Point - GetActorLocation()).GetSafeNormal2D();
     TimeUnseen = 0.f;
     SearchRemaining = 0.f;
@@ -879,7 +884,8 @@ void AOrcenFighter::BeginSweep()
     Party->CoordinationRemaining = 0.f;
     Party->BaseRadius = T.SearchRadius;
     Party->Radius = Party->BaseRadius;
-    const bool bTravelClue = HasObservedHeading() || !Party->Point.Equals(Party->Approach,1.);
+    const bool bTravelClue = HasObservedHeading() ||
+        (!OrcenHills::Enabled() && !Party->Point.Equals(Party->Approach,1.));
     FVector Travel = bTravelClue && (Party->Subject.IsValid() || Party->bIsolated) ?
         Party->Direction : FVector::ZeroVector;
     if (StairTrailExit)
@@ -909,10 +915,15 @@ namespace
         // A full capsule sweep can catch on the next riser even when a
         // guard is standing on the reported tread. The flight has no
         // internal obstacles, but its side walls still block the centre ray.
-        const int32 Side = OrcenGallery::StairSide(From);
+        const int32 Side = OrcenHills::Enabled() ? 0 : OrcenGallery::StairSide(From);
         if (Side && Side == OrcenGallery::StairSide(To))
             return !World->LineTraceTestByChannel(From, To, ECC_Camera);
         return OrcenRoutes::Clear(World, From, To, true);
+    }
+
+    double ReportFloorGap(FVector From, FVector To)
+    {
+        return OrcenHills::Enabled() ? 0. : FMath::Abs(From.Z-To.Z);
     }
 }
 
@@ -1017,7 +1028,8 @@ void AOrcenFighter::CheckGlimpse(float Dt)
     constexpr float LookTime = .6f;
     const double Arrival = OrcenRoutes::Clear(GetWorld(), Glimpse.Goal, Glimpse.Goal) ? 95. : 30.;
     if (!Glimpse.bLooking && Glimpse.Remaining > LookTime &&
-        (Gap.Size2D() > Arrival || FMath::Abs(Gap.Z) > 40. || !ClearReportApproach(GetWorld(),Pos,Glimpse.Goal)))
+        (Gap.Size2D() > Arrival || ReportFloorGap(Pos,Glimpse.Goal) > 40. ||
+            !ClearReportApproach(GetWorld(),Pos,Glimpse.Goal)))
     {
         GoTowards(Glimpse.Goal, Dt, Kind == 3 ? 285.f : 350.f);
         Glimpse.Remaining -= Dt;
@@ -1054,11 +1066,11 @@ bool AOrcenFighter::AtSearchSite() const
     const FVector Pos = GetActorLocation();
     auto Near = [&](FVector Point, double Range)
     {
-        return FMath::Abs(Pos.Z-Point.Z) < 110. && FVector::DistSquared(Pos, Point) <= Range * Range &&
+        return ReportFloorGap(Pos,Point) < 110. && FVector::DistSquared(Pos, Point) <= Range * Range &&
             ClearReportApproach(GetWorld(), Pos, Point);
     };
     const AOrcenFighter* Lead = SearchLeader();
-    if (Lead == this || (Party && Party->Remaining <= 0.f)) return FMath::Abs(Pos.Z - ApproachPoint.Z) <= 40. &&
+    if (Lead == this || (Party && Party->Remaining <= 0.f)) return ReportFloorGap(Pos,ApproachPoint) <= 40. &&
         FVector::DistSquared2D(Pos, ApproachPoint) <= 30. * 30. && ClearReportApproach(GetWorld(), Pos, ApproachPoint);
     return Lead && Lead->bFanningOut && (Near(ApproachPoint, 220.) || Near(Lead->GetActorLocation(), 220.));
 }
@@ -1168,13 +1180,15 @@ void AOrcenFighter::CoordinateSectors(bool bNewLeader)
 
     // Reserve the escape bearing for the lead. Minimize the helpers'
     // combined travel, turn and reassignment costs in cubic time.
+    const bool bHills = OrcenHills::Enabled();
     const int32 Count = Helpers.Num();
     TArray<FVector> Bearings, Targets, Starts;
     for (int32 I=0; I<Count; ++I)
     {
         const double Angle = 360. * (I + 1) / (Count + 1);
         Bearings.Add(Party->Direction.RotateAngleAxis(Angle, FVector::UpVector));
-        Targets.Add(LastKnown + Bearings[I] * (SearchLimit * .68));
+        const FVector Point = LastKnown + Bearings[I] * (SearchLimit * .68);
+        Targets.Add(bHills ? OrcenCoverage::OnHillGround(Point) : Point);
         Starts.Add(Helpers[I]->GetActorLocation());
     }
     TArray<double> Costs;
@@ -1185,7 +1199,8 @@ void AOrcenFighter::CoordinateSectors(bool bNewLeader)
         for (int32 J=0; J<Count; ++J)
         {
             const FVector To = Targets[J] - Starts[I];
-            double Cost = To.Size2D() + 65. * (1. - Guard.GetActorForwardVector().Dot(To.GetSafeNormal2D()));
+            double Cost = (bHills ? To.Size() : To.Size2D()) +
+                65. * (1. - Guard.GetActorForwardVector().Dot(To.GetSafeNormal2D()));
             if (Guard.SearchLeg>=0) Cost += 125. * (1. - Guard.SearchHeading.Dot(Bearings[J]));
             Costs.Add(Cost);
         }
@@ -1273,7 +1288,7 @@ void AOrcenFighter::ApproachReport(float Dt)
     const double Distance = FVector::Dist2D(Pos, ApproachPoint);
     const float Speed = Party ? (Kind == 3 ? 335.f : 430.f) : 210.f;
     AOrcenFighter* Lead = SearchLeader();
-    const bool bNearby = Distance <= 165. && FMath::Abs(Pos.Z-ApproachPoint.Z) < 60. &&
+    const bool bNearby = Distance <= 165. && ReportFloorGap(Pos,ApproachPoint) < 60. &&
         ClearReportApproach(GetWorld(), Pos, ApproachPoint);
     // Once at the old report, a guard who cannot hear any witness should
     // investigate locally. Do not tether them to a pursuit across the room.
@@ -1308,7 +1323,7 @@ void AOrcenFighter::ApproachReport(float Dt)
         bCanInspect = ApproachPoint.Equals(Lead->ApproachPoint) && LastKnown.Equals(Lead->LastKnown);
     }
     const bool bArrived = bNearby && (!bCanInspect ||
-        (Distance <= (Party ? 30. : 110.) && FMath::Abs(Pos.Z-ApproachPoint.Z) <= 40.));
+        (Distance <= (Party ? 30. : 110.) && ReportFloorGap(Pos,ApproachPoint) <= 40.));
     if (bArrived) ReportProgress = {};
     else if ((!Party || Party->Remaining <= 0.f) && ReportStalled(Dt, Speed))
     {
@@ -1324,7 +1339,8 @@ void AOrcenFighter::ApproachReport(float Dt)
     {
         // A report on the other floor does not describe our final approach.
         // Let the actual stair or ladder entrance handle passing traffic.
-        if (Lead->bFanningOut || OrcenGallery::Contains(Pos) != OrcenGallery::Contains(ApproachPoint))
+        if (Lead->bFanningOut || (!OrcenHills::Enabled() &&
+            OrcenGallery::Contains(Pos) != OrcenGallery::Contains(ApproachPoint)))
         {
             GoTowards(ApproachPoint, Dt, Speed);
             return;
@@ -1335,7 +1351,7 @@ void AOrcenFighter::ApproachReport(float Dt)
         const FVector Approach = (LastKnown - Lead->GetActorLocation()).GetSafeNormal2D();
         const FVector Right = FVector::CrossProduct(FVector::UpVector, Approach);
         const double Side = FVector::DotProduct(FromLead, Right);
-        if ((Distance < 100. && FMath::Abs(Pos.Z-ApproachPoint.Z) < 110.) || (FromLead.Size() < 175. &&
+        if ((Distance < 100. && ReportFloorGap(Pos,ApproachPoint) < 110.) || (FromLead.Size() < 175. &&
             FVector::DotProduct(FromLead, Approach) > 0. && FMath::Abs(Side) < 85.))
         {
             for (double Sign : {1., -1.})

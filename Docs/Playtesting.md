@@ -1,10 +1,10 @@
-# Playtesting the abbey
+# Playtesting Orcen
 
-Use the default roster and settings for these checks. Restart between routes if patrols have moved.
+Use the default roster and settings for the abbey checks. Restart between routes if patrols have moved.
 
 [Controls](../README.md#controls) · [Tune a fight](Development.md#tune-a-fight) · [Gameplay decisions](../GAMEPLAY_DECISIONS.md)
 
-[Opening ambush](#opening-ambush) · [Combat](#combat) · [Crouch cover](#crouch-cover) · [Gallery](#gallery) · [Ladder](#ladder) · [Caster and priest](#caster-and-priest) · [Bystanders](#bystanders) · [Detection](#detection) · [Search](#search)
+[Opening ambush](#opening-ambush) · [Combat](#combat) · [Crouch cover](#crouch-cover) · [Gallery](#gallery) · [Ladder](#ladder) · [Caster and priest](#caster-and-priest) · [Bystanders](#bystanders) · [Detection](#detection) · [Search](#search) · [Hills](#hills)
 
 **Set the camera.** In **Stamina / camera**, invert mouse and controller pitch separately. Vertical sensitivity starts at 0.65×, with 15° up and 40° down. Raising the upper limit past about 22° can push the camera against the ground and bring it closer.
 
@@ -72,7 +72,7 @@ Nonlethal damage lets both sides finish swings, counters, ladder attacks and spe
 
 **Test the rail.** Crouch-walk and crouch-sprint behind the stone rail on the gallery, either straight flight, the spiral or the turning stairs. Try standing in the same spot. A guard across the courtyard or below at a shallow angle can see your head. Watch for exposed angles at the ladder opening and the ends of the stairs.
 
-**Vault onto or off stairs.** Approach a rail straight on or diagonally and press **A** or **Space** when **Vault Rail** appears. Compare a vault close to the rail with one that needs a step to brace. From the gallery, try the long side or short end of a stairwell, or drop onto the lower spiral steps. From the stairs, approach the rail outward toward the courtyard. Try vaulting with a guard below. A clear route through release lets you vault, and normal falling collision handles contact below. You can stay crouched through the landing.
+**Vault onto or off stairs.** Approach a rail straight on or diagonally and press **A** or **Space** when **Vault Rail** appears. Compare a vault close to the rail with one that needs a step to brace. Set your view before starting, then look up or down during the vault to check that pitch follows your input. From the gallery, try the long side or short end of a stairwell, or drop onto the lower spiral steps. From the stairs, approach the rail outward toward the courtyard. Try vaulting with a guard below. A clear route through release lets you vault, and normal falling collision handles contact below. You can stay crouched through the landing.
 
 **Drop behind the caster.** At the chapel’s red double doors, line up with the center seam and face the starting gate. Crouch, approach a straight section and use **Vault Rail**. Release movement during the drop. You can be seen in the air but land quietly, still crouched. If the caster is in position, creep straight ahead about 2 m for **Silent kill**. Watch for **WITNESS** behind the caster to shout if they see you land the killing blow.
 
@@ -80,17 +80,17 @@ Nonlethal damage lets both sides finish swings, counters, ladder attacks and spe
 
 Step diagonally back and left from spawn to find the brass ladder. Two amber lights mark the opening above. A full crossing takes about 3.25 s. Guards compare the ladder with the stairs as your position, travel times and ladder traffic change.
 
-1. **Pause under the lip.** Grab the ladder, climb to about 40% and release movement. Up and down stay the same as you pan. Resume or reverse. While climbing upright, watch your head rise into view from the gallery. A guard facing the opening from nearby can look down. Guards below can still see you when they have a clear view, even when you’re crouched.
+1. **Pause under the lip.** Grab the ladder, climb to about 40% and release movement. The camera eases out to a wider view as you get on and returns to its usual distance once you’re fully off. Pan all the way around while holding still, then look around again as you climb, mount or dismount. Horizontal look follows your input, and up and down on the ladder stay the same as you pan. The camera still moves closer around stone and respects pitch limits. While climbing upright, watch your head rise into view from the gallery. A guard facing the opening from nearby can look down. Guards below can still see you when they have a clear view, even when you’re crouched.
 2. **Slip behind Sentry II.** Toggle crouch before mounting or on the rungs. **Silent climb** keeps your pace and lowers your head below the gallery lip until the final pull. A ladder strike can expose you sooner. Resume as the sentry passes around 9 s. Keep moving through the exit. The final pull is automatic. Release or change direction to walk away crouched.
 3. **Make noise on the return.** Reverse during an audible descent. A listener can redirect toward the other landing. Stepping off makes a footstep. Steps within 2.5 m of an exit can correct a wrong guess. Holding still or pushing against a blocked rung is silent.
 
 **Let the collaborator see the takedown.** On a fresh run, climb quietly behind Sentry II as in step 2. Follow while crouched and attack when **Silent kill** appears just south of the upper landing. **COLLABORATOR** watches the patrol from the back edge of the gallery and may seek a guard if the shout goes unanswered.
 
-**Contest the rungs.** Try entering from each end when another climber is partway across. **Entry blocked** means there’s no room for the first grip. A crowded far exit still allows entry. If **Blocked** on the ladder, reverse or fight. Aim up or down to choose a side, or attack the nearest opponent in reach. Landing a hit gives you away to that guard. Between attacks, a blow briefly stuns a climber and a bolt can knock a lone climber off.
+**Contest the rungs.** Try entering from each end when another climber is partway across. Hold a rung and keep your aim still as a guard joins or leaves. The wider framing stays steady. **Entry blocked** means there’s no room for the first grip. A crowded far exit still allows entry. If **Blocked** on the ladder, reverse or fight. Hold the left stick up or down, or hold **W** or **S**, as you attack to strike in that direction. With movement released, the attack targets the nearest opponent in reach. Landing a hit gives you away to that guard. Between attacks, a blow briefly stuns a climber and a bolt can knock a lone climber off.
 
 **Watch guards meet.** Draw guards toward opposite ends and watch which climber yields. When allies meet on the ladder, the one who can clear it sooner should back toward their landing so the other can pass. Guards approaching a busy ladder may take the stairs if that route is quicker.
 
-**Hold the top.** Guards follow as soon as space opens. A leader with a climber behind can pull over either side of the rail to clear the exit. Strike during the move. If all exits are blocked or the guard has 20 HP or less, expect a swing from the rungs.
+**Hold the top.** If the upper exit is blocked, toggle crouch and check that you stay on the top grip. Keep climbing once there’s room to pull out. Guards follow as soon as space opens. A leader with a climber behind can pull over either side of the rail to clear the exit. Strike during the move. If all exits are blocked or the guard has 20 HP or less, expect a swing from the rungs.
 
 ## Caster and priest
 
@@ -177,3 +177,13 @@ The base radius scales with the square root of the participating guard count. Wa
 **Draw one guard away.** Show yourself to a searcher for at least 0.06 s, then hide before they confirm the sighting. If the guard already knows you, stay at long range or on the edge of their vision and outside their standard and close cones. The guard can spend up to 3 s approaching the last visible point and 0.6 s looking around. The party keeps the same report and deadline.
 
 **Leave another body.** A patrol approaches a body before calling. The priest calls immediately and seeks help if unanswered. A new body adds 6 s to the search clock by default, including discoveries made during pursuit. The same body adds time only once.
+
+## Hills
+
+Run `./play.sh --hills` for the alternate terrain encounter. You start on level ground facing the nearest knoll. A sentry, an acolyte and a heavy patrol the hills. Restart to repeat the encounter from the same posts.
+
+**Compare approaches.** Open the **Session** page with **Menu** or **F2** and enable **Debug overlays** and **Draw vision cones**. The **HEIGHT / SLOPE** readout shows the ground beneath you in metres and degrees. Walk over the rounded knoll ahead. Farther east, try the long ridge to the south and the taller shoulder to the north. Try each from different sides, then circle along the lower ground. Cross a crest standing, then crouch and use the slope to break sight.
+
+**Lead a pursuit.** Watch a guard patrol across the slopes before drawing their attention. Run directly over a crest, then repeat along a flank. Watch where the guard follows and whether the other patrols can join.
+
+**Watch the search.** Once you have been spotted, break sight behind a crest and change direction. With the vision overlay enabled, watch the search routes and coverage squares as guards look over the crest and around the flanks. Compare positions they can see from the high ground with those still hidden by the slope.

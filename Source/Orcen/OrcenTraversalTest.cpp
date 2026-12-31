@@ -3,13 +3,16 @@
 #if !UE_BUILD_SHIPPING
 #include "OrcenArena.h"
 #include "OrcenRecorder.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/AudioComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/PoseableMeshComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "HAL/FileManager.h"
 #include "InputKeyEventArgs.h"
 #include "Misc/FileHelper.h"
@@ -27,10 +30,18 @@ void AOrcenFighter::RunTraversalTest()
     static bool bStarted=false, bPressed=false, bFell=false, bInterrupted=false;
     static bool bSafe=true;
     static bool bLandingPawnClear=true;
+    struct FVaultViewTrial
+    {
+        FRotator Chosen{4.,-116.,0.}, Reaimed = FRotator::ZeroRotator;
+        double Began = -1.;
+        bool bHeld = true, bReaimed = false, bObservedFall = false;
+    };
+    static FVaultViewTrial VaultView;
     static FVector Goal, Last;
     enum class EStage { Mount, Travel, Rest, Reverse, Exit, Blocked, Clear };
     static EStage Stage=EStage::Mount;
     static double Since=0., ExitTime=-1.;
+    static float ArmBeforeBlockedExit=0.f;
     static FVector Rest;
     static float RestProgress=0.f;
     static int32 Keyboard=0;
@@ -160,7 +171,8 @@ void AOrcenFighter::RunTraversalTest()
                 TEXT("held diagonal input clears the shrine corner without mounting the trim or stalling"));
             Check(GetCharacterMovement()->IsMovingOnGround() && At.X < -1900. && At.Y < -560.,
                 TEXT("the recorded release and turn continue west on the courtyard floor"));
-            Finish();
+            ++Trial;
+            Start=-1.;
             return;
         }
         int32 Index=1;
@@ -173,6 +185,137 @@ void AOrcenFighter::RunTraversalTest()
         PC->SetControlRotation(Aim);
         const FVector Forward=Aim.Vector().GetSafeNormal2D();
         Drive(Push.Dot(Forward),Push.Dot(FVector::CrossProduct(FVector::UpVector,Forward)));
+        return;
+    }
+    if (Trial==18)
+    {
+        // The 17:55:20 recording stopped at .68 with a sentry at the lip.
+        // Keep the original ascent, sight, and audio fixture independent.
+        enum class EPoseStage { Mount, Approach, Hold, Pull };
+        static EPoseStage PoseStage=EPoseStage::Mount;
+        static TWeakObjectPtr<AOrcenFighter> LipGuard;
+        static const FName Bones[]={TEXT("head"),TEXT("pelvis"),TEXT("hand_l"),TEXT("hand_r"),TEXT("foot_l"),TEXT("foot_r")};
+        static FVector PreviousPose[UE_ARRAY_COUNT(Bones)], StablePose[UE_ARRAY_COUNT(Bones)];
+        static FVector HoldPosition, HoldPelvis;
+        static double BlockedAt=0., ReleasedAt=0., StopJump=0., ToggleJump=0., PullJump=0., HoldDrift=0., PelvisArticulation=0.;
+        static int32 PullFrames=0, ToggleCount=0;
+        static bool bPoseSampled=false, bStableSampled=false, bPoseContinuous=true, bGripHeld=true, bOffSeen=false, bOnSeen=false;
+        const auto* Body=FindComponentByClass<UPoseableMeshComponent>();
+        if (Start<0.)
+        {
+            bool bSkeleton=Body && Body->IsVisible();
+            for (FName Bone : Bones) bSkeleton &= Body && Body->GetBoneIndex(Bone)!=INDEX_NONE;
+            FActorSpawnParameters Spawn;
+            Spawn.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+            LipGuard=GetWorld()->SpawnActor<AOrcenFighter>(FVector(-2063.669,-265.313,518.15),FRotator(0.,27.18,0.),Spawn);
+            Check(bSkeleton && LipGuard.IsValid(),TEXT("blocked ladder pose replay has a visible skeleton and the captured guard at the lip"));
+            if (!bSkeleton || !LipGuard.IsValid()) { Finish(); return; }
+            LipGuard->InitializeEnemy(1,FVector::ZeroVector);
+            LipGuard->SetActorTickEnabled(false);
+            Place(LadderFoot(),180.);
+            SetCrouchedStance(true);
+            Start=Now;
+            bPressed=false;
+            return;
+        }
+        if (Now-Start>9.)
+        {
+            UE_LOG(LogTemp,Display,TEXT("Blocked ladder pose timed out at stage %d, progress %.3f"),int32(PoseStage),LadderProgress());
+            Check(false,TEXT("blocked ladder pose replay reaches and clears the occupied exit"));
+            Finish();
+            return;
+        }
+        if (PoseStage==EPoseStage::Mount)
+        {
+            if (!bPressed && Now-Start>.15) { Tap(EKeys::SpaceBar); bPressed=true; }
+            if (!IsOnLadder() || bLadderMounting) return;
+            PoseStage=EPoseStage::Approach;
+        }
+
+        const FVector At=GetActorLocation();
+        const float Phase=LadderProgress();
+        const float Dt=GetWorld()->GetDeltaSeconds();
+        const bool bFirstStop=PoseStage==EPoseStage::Approach && LadderBlocked();
+        if (bFirstStop)
+        {
+            PoseStage=EPoseStage::Hold;
+            HoldPosition=At;
+            BlockedAt=Now;
+            Check(bPoseSampled && FMath::IsNearlyEqual(Phase,.68f,.006f) && bCrouchedStance,
+                TEXT("crouched ascent reaches the captured blocked .68 handhold"));
+        }
+        const double BlockAge=Now-BlockedAt;
+        if (Phase>=.58f || PoseStage==EPoseStage::Pull)
+        {
+            double PoseStep=0.;
+            for (int32 I=0; I<UE_ARRAY_COUNT(Bones); ++I)
+            {
+                const FVector Point=Body->GetSocketLocation(Bones[I]);
+                if (bPoseSampled) PoseStep=FMath::Max(PoseStep,FVector::Dist(Point,PreviousPose[I]));
+                PreviousPose[I]=Point;
+                if (bStableSampled && PoseStage==EPoseStage::Hold)
+                    HoldDrift=FMath::Max(HoldDrift,FVector::Dist(Point,StablePose[I]));
+            }
+            bPoseSampled=true;
+            if (PoseStage==EPoseStage::Hold)
+            {
+                if (ToggleCount==0) StopJump=FMath::Max(StopJump,PoseStep);
+                else ToggleJump=FMath::Max(ToggleJump,PoseStep);
+                bPoseContinuous &= PoseStep<=3.+900.*Dt;
+            }
+            if (PoseStage==EPoseStage::Pull)
+            {
+                PullJump=FMath::Max(PullJump,PoseStep);
+                bPoseContinuous &= PoseStep<=5.+1500.*Dt;
+                if (PoseStep>.75) ++PullFrames;
+                PelvisArticulation=FMath::Max(PelvisArticulation,FVector::Dist(PreviousPose[1]-At,HoldPelvis-HoldPosition));
+            }
+        }
+        if (PoseStage==EPoseStage::Hold)
+        {
+            bGripHeld &= IsOnLadder() && LadderBlocked() && LadderInput()==0.f && MovementAxes(PC).Y>.9 &&
+                FMath::IsNearlyEqual(Phase,.68f,.006f) && At.Equals(HoldPosition,.2);
+            if (ToggleCount==0 && BlockAge>.30)
+            {
+                Tap(EKeys::C);
+                ++ToggleCount;
+            }
+            else if (ToggleCount==1)
+            {
+                bOffSeen |= !bCrouchedStance;
+                if (BlockAge>.63) { Tap(EKeys::C); ++ToggleCount; }
+            }
+            else if (ToggleCount==2) bOnSeen |= bCrouchedStance;
+            if (!bStableSampled && BlockAge>.99)
+            {
+                for (int32 I=0; I<UE_ARRAY_COUNT(Bones); ++I) StablePose[I]=PreviousPose[I];
+                bStableSampled=true;
+            }
+            if (BlockAge>1.26)
+            {
+                const double NearestWrist=FMath::Min(FMath::Abs(PreviousPose[2].Z-DeckZ),FMath::Abs(PreviousPose[3].Z-DeckZ));
+                Check(bOffSeen && bOnSeen && bGripHeld && bStableSampled && HoldDrift<7. &&
+                    PreviousPose[0].Z<DeckZ && NearestWrist<18.,
+                    TEXT("holding up through both stance toggles keeps the player on the same rung with a settled top grip"));
+                HoldPelvis=PreviousPose[1];
+                LipGuard->SetActorLocation({1550.,0.,98.15});
+                ReleasedAt=Now;
+                PoseStage=EPoseStage::Pull;
+            }
+        }
+        if (PoseStage==EPoseStage::Pull && !IsOnLadder())
+        {
+            Drive(0.f);
+            UE_LOG(LogTemp,Display,TEXT("Blocked ladder pose max frame displacement stop %.1f, toggles %.1f, pull %.1f, settled drift %.1f cm, pelvis articulation %.1f cm across %d moving frames"),
+                StopJump,ToggleJump,PullJump,HoldDrift,PelvisArticulation,PullFrames);
+            Check(bPoseContinuous,TEXT("first stop, crouch off and on, and release have continuous head, pelvis, wrist and foot poses"));
+            Check(Now-ReleasedAt<2. && At.Equals(LadderTop(),3.) && GetCharacterMovement()->IsMovingOnGround() &&
+                PullFrames>=10 && PelvisArticulation>12. && PreviousPose[1].X<-InnerX,
+                TEXT("clearing the guard plays a visible pull-over and lands on the gallery"));
+            Finish();
+            return;
+        }
+        Drive(1.f);
         return;
     }
     if (Start<0.)
@@ -221,7 +364,11 @@ void AOrcenFighter::RunTraversalTest()
             Tap(EKeys::C);
         }
         if (Trial==2) Place({-InnerX-79.,0,DeckZ+98.15},0.);
-        if (Trial==3) Place({730.,InnerY+79.,DeckZ+98.15},-90.);
+        if (Trial==3)
+        {
+            Place({730.,InnerY+79.,DeckZ+98.15},-90.);
+            PC->SetControlRotation(VaultView.Chosen);
+        }
         if (Trial==5 || Trial==6)
         {
             const FVector Lower(-900.,0.,98.15), Upper(-InnerX-68.,0.,DeckZ+98.15);
@@ -585,6 +732,37 @@ void AOrcenFighter::RunTraversalTest()
     const float Dt=GetWorld()->GetDeltaSeconds();
     bSafe &= FVector::Dist(Pos,Last)<1500.*Dt+4.;
     Last=Pos;
+    if (Trial==3 && (IsClimbing() || (bStarted && IsAirborne())))
+    {
+        if (VaultView.Began<0.) VaultView.Began=Now;
+        const double VaultAge=Now-VaultView.Began;
+        const FRotator Control=PC->GetControlRotation();
+        const FRotator Visible=PC->PlayerCameraManager->GetCameraRotation();
+        const auto HeldAim = [&](const FRotator& ExpectedAim)
+        {
+            return FMath::Abs(FRotator::NormalizeAxis(Control.Yaw-ExpectedAim.Yaw))<.25 &&
+                FMath::Abs(FRotator::NormalizeAxis(Control.Pitch-ExpectedAim.Pitch))<.25 &&
+                FMath::Abs(FRotator::NormalizeAxis(Visible.Yaw-ExpectedAim.Yaw))<.25 &&
+                FMath::Abs(FRotator::NormalizeAxis(Visible.Pitch-ExpectedAim.Pitch))<.25;
+        };
+        if (VaultAge<.12) VaultView.bHeld &= HeldAim(VaultView.Chosen);
+        const float Stick=VaultAge>=.12 && VaultAge<.30 ? .5f : 0.f;
+        PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_RightX,IE_Axis,Stick,1));
+        PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_RightY,IE_Axis,Stick,1));
+        if (VaultAge>=.35)
+        {
+            if (!VaultView.bReaimed)
+            {
+                VaultView.Reaimed=Control;
+                VaultView.bReaimed=true;
+                Check(IsClimbing() && FRotator::NormalizeAxis(Control.Pitch-VaultView.Chosen.Pitch)>4. &&
+                    FRotator::NormalizeAxis(Control.Yaw-VaultView.Chosen.Yaw)>8. && HeldAim(Control),
+                    TEXT("look input changes visible pitch and yaw before release from the rail"));
+            }
+            VaultView.bHeld &= HeldAim(VaultView.Reaimed);
+            VaultView.bObservedFall |= IsAirborne();
+        }
+    }
     if (Trial==2 && !bFell && (IsClimbing() || IsAirborne()))
     {
         const auto* PlayerCapsule=GetCapsuleComponent();
@@ -821,6 +999,7 @@ void AOrcenFighter::RunTraversalTest()
         }
         if (Stage==EStage::Exit && !Trial && P>.65f)
         {
+            ArmBeforeBlockedExit=Boom->TargetArmLength;
             Stage=EStage::Blocked;
             Since=Now;
         }
@@ -828,6 +1007,9 @@ void AOrcenFighter::RunTraversalTest()
         {
             Check(LadderBlocked() && !bNoise && LadderInput()==0.f && P<.75f && Pos.X>LadderFace && GetDistanceTo(Guard.Get())>78.,
                 TEXT("a newly occupied top exit holds the last safe rung without overlap"));
+            Check(ArmBeforeBlockedExit>OrcenTuning().CameraDistance+5.f &&
+                FMath::IsNearlyEqual(Boom->TargetArmLength,ArmBeforeBlockedExit,.5f),
+                TEXT("an occupied dismount retains the wider settled ladder camera arm"));
             Check(Recorded(),TEXT("capture marks an occupied exit"));
             Guard->SetActorLocation({1550,0,98.15});
             TGuardValue<float> Solo(OrcenTuning().AlertRadius,0.f);
@@ -912,7 +1094,12 @@ void AOrcenFighter::RunTraversalTest()
         Check(bSafe && Now-Since<2.,TEXT("stair vault preserves continuous vulnerable movement and the vault timing"));
     }
     else if (Expected==M::Vault)
+    {
         Check(bFell && Pos.Equals(Goal,10.) && !Contains(Pos),TEXT("rail vault releases into a real courtyard landing"));
+        if (Trial==3)
+            Check(VaultView.bHeld && VaultView.bReaimed && VaultView.bObservedFall,
+                TEXT("the vault holds the chosen camera pitch and yaw through takeoff and after reaiming into the fall"));
+    }
     else
         Check(!bFell && Pos.Equals(Goal,3.) && Contains(Pos)==(Trial==0),TEXT("ladder delivers the player to the other end"));
     ++Trial;

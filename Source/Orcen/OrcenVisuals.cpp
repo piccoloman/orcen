@@ -345,10 +345,13 @@ static void ClimbPose(FRig& Rig, const AOrcenFighter& Fighter, double T, double 
     Rig.Foot(false, FVector(14., -24.*Tuck, 10. - 50.*Tuck), Trail*Blend);
 }
 
-static void LadderPose(FRig& Rig, const AOrcenFighter& Fighter, double U, double Rest, double RestingRung)
+constexpr double LadderPullEnd = .84f;
+
+static void LadderPose(FRig& Rig, const AOrcenFighter& Fighter, double U, double Rest, double RestingRung, double Crouch)
 {
     using namespace OrcenGallery;
     // U is the ascent phase. On descent we reverse the same contacts.
+    const double Pull = Ease((U-LadderUpperGrip)/(LadderPullEnd-LadderUpperGrip));
     const double Rung = FMath::Clamp((U-.1)/.74, 0., 1.) * DeckZ / RungSpacing;
     const double Hold = Ease(U/.105) * Ease((.855-U)/.145);
     const double Sway = FMath::Sin(Rung*UE_DOUBLE_PI) * Hold * (1.-Rest);
@@ -362,17 +365,15 @@ static void LadderPose(FRig& Rig, const AOrcenFighter& Fighter, double U, double
     const double Weight = Draw*Recover;
     const double Strike = Weight*Cut;
     const bool Up = Fighter.LadderAttackDirection()>0;
-    const bool bCrouched = Fighter.bCrouchedStance;
-    const double Pull = bCrouched ? Ease((U-.68)/.16) : (U>.675 ? 1. : 0.);
     constexpr double TopGripPhase = .62;
-    const double Hang = bCrouched ? Ease((U-.55)/(TopGripPhase-.55))*(1.-Pull) : 0.;
+    const double Hang = Ease((U-.55)/(TopGripPhase-.55))*(1.-Pull);
     // Bring the shoulders under the raised wrists as the body hangs.
-    Rig.Local[0].SetTranslation(FVector(4.*Sway, -7.*Hold + 12.*Hang, -9.*Hold));
+    Rig.Local[0].SetTranslation(FVector(4.*Sway, -7.*Hold + 12.*Hang*Crouch, -9.*Hold));
     Rig.Bend(TEXT("spine_02"), 11.*Hold + (Up ? -18. : 23.)*Strike, 8.*Sway + 26.*Weight - 40.*Strike);
     Rig.Bend(TEXT("neck_01"), -20.*Hold + (Up ? -9. : 34.)*Weight, -5.*Sway);
     const FTransform Mesh = Rig.Mesh.GetComponentTransform();
     const double StrikeLift = Ease(Swing/Impact)*Recover;
-    const double Duck = bCrouched ? (1.-Pull)*(1.-StrikeLift) : 0.;
+    const double Duck = Crouch*(1.-Pull)*(1.-StrikeLift);
     double Drop = 0.;
     if (Duck > 0.)
     {
@@ -409,10 +410,10 @@ static void LadderPose(FRig& Rig, const AOrcenFighter& Fighter, double U, double
             FVector Moving = Contact;
             FVector Still = Planted;
             double UpperGrip = 0.;
-            if (Hand && bCrouched)
+            if (Hand)
             {
                 // Finish the leading hand's reach before releasing the
-                // other hand. A pause settles each wrist on a solid bar.
+                // other hand. Both stances hold the top bar before pulling over.
                 constexpr double UpperApproach = .50, LeadReach = .535, LeadGrip = .58;
                 const double ReachStart = Right ? .585 : LeadReach;
                 const double ReachEnd = Right ? TopGripPhase : LeadGrip;
@@ -444,7 +445,7 @@ static void LadderPose(FRig& Rig, const AOrcenFighter& Fighter, double U, double
     // Transition from the last two rungs onto the deck with a hand brace.
     if (Pull > 0.)
     {
-        const double T = U<.84 ? .61*Ease((U-.675)/.165) : .61+.39*(U-.84)/.16;
+        const double T = .61*Pull + .39*Ease((U-LadderPullEnd)/(1.-LadderPullEnd));
         ClimbPose(Rig,Fighter,T,Pull);
     }
     if (Fighter.IsLadderAttacking())
@@ -638,6 +639,10 @@ void UOrcenVisuals::Animate(const AOrcenFighter& Fighter, float Dt)
         if (Fighter.bCrouchedStance) Crouch += FMath::SmoothStep(.78f, 1.f, T);
     }
     const bool bLadder = Fighter.IsOnLadder();
+    const float LadderStance = bLadder && Fighter.bCrouchedStance ? 1.f : 0.f;
+    LadderCrouchAlpha = bOnLadderLastTick && bLadder ?
+        FMath::FInterpConstantTo(LadderCrouchAlpha,LadderStance,Dt,1.f/.16f) : LadderStance;
+    bOnLadderLastTick = bLadder;
     if (bLadder && Fighter.LadderInput()==0.f)
     {
         RestingRung = (Location.Z-98.15)/OrcenGallery::RungSpacing;
@@ -645,8 +650,9 @@ void UOrcenVisuals::Animate(const AOrcenFighter& Fighter, float Dt)
     }
     else LadderRest = bLadder ? FMath::Max(0.f,LadderRest-Dt/.12f) : 0.f;
     const float U = bLadder ? Fighter.LadderProgress() : Fighter.ActionProgress();
-    if (bLadder && Fighter.bCrouchedStance)
-        Crouch = FMath::Max(1.f-FMath::SmoothStep(0.f,.10f,U),FMath::SmoothStep(.78f,.955f,U));
+    const float LadderCrouch = OrcenPose::Ease(LadderCrouchAlpha);
+    if (bLadder)
+        Crouch = LadderCrouch*FMath::Max(1.f-FMath::SmoothStep(0.f,.10f,U),FMath::SmoothStep(.78f,.955f,U));
     CrouchAlpha = bUnderLowCover || bLowMelee || (Action == E::Dead && bLowHeld)
         ? 1.f : FMath::FInterpTo(CrouchAlpha, Crouch, Dt, 16.f);
     const bool bArmed = Fighter.Kind < 4 && (!bLadder || Fighter.IsLadderAttacking()) &&
@@ -654,7 +660,8 @@ void UOrcenVisuals::Animate(const AOrcenFighter& Fighter, float Dt)
     if (Action != E::Dead) Knife->SetVisibility(bArmed);
     if (Action == E::Climb)
     {
-        const float T = bLadder ? FMath::Clamp((U-.68f)/.32f, 0.f, 1.f) : U;
+        constexpr float UpperGrip = OrcenGallery::LadderUpperGrip;
+        const float T = bLadder ? FMath::Clamp((U-UpperGrip)/(1.f-UpperGrip),0.f,1.f) : U;
         const float Brace = FMath::SmoothStep(0.f, .28f, T)*FMath::SmoothStep(0.f, .25f, 1.f-T);
         const double Reach = Fighter.ClimbEdge().Z - Location.Z + 96.;
         const float Squat = FMath::Lerp(.88f, .3f, FMath::SmoothStep(65.f, 118.f, float(Reach)));
@@ -705,7 +712,7 @@ void UOrcenVisuals::Animate(const AOrcenFighter& Fighter, float Dt)
     }
     else if (Action == E::Climb)
     {
-        if (bLadder) OrcenPose::LadderPose(Rig, Fighter, U, OrcenPose::Ease(LadderRest), RestingRung);
+        if (bLadder) OrcenPose::LadderPose(Rig, Fighter, U, OrcenPose::Ease(LadderRest), RestingRung, LadderCrouch);
         else
         {
             const bool bVault = Fighter.Traversal() == EOrcenTraversal::Vault;

@@ -34,6 +34,7 @@ namespace OrcenCoverage
         double Extension(double Radius) const { return Directions.IsEmpty() ? 0. : Radius * .25; }
         bool Contains(FVector Point, double Radius) const;
     };
+    FVector OnHillGround(FVector Point);
     FSearchArea MakeSearchArea(FVector Report, FVector Approach, FVector Heading);
 
     int32 SamplingStride(int32 Count);

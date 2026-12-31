@@ -1,12 +1,14 @@
 #include "OrcenGameMode.h"
 #include "OrcenArena.h"
 #include "OrcenFighter.h"
+#include "OrcenHills.h"
 #include "OrcenRecorder.h"
 #include "OrcenSearchCoverage.h"
 #include "OrcenVideo.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 
 void AOrcenHUD::Rect(float X, float Y, float Width, float Height, FLinearColor Color)
@@ -217,8 +219,25 @@ void AOrcenHUD::DrawHUD()
 
     Rect(30,28,285,63,Dark);
     Rect(30,28,3,63,Gold);
-    Label(TEXT("THE   ABBEY"),47,35,Gold,1.1f);
+    const bool bHills = OrcenHills::Enabled();
+    Label(bHills ? TEXT("ABBEY   HILLS") : TEXT("THE   ABBEY"),47,35,Gold,1.1f);
     Label(FString::Printf(TEXT("Guards remaining    %d / %d"),Living,Guards),47,61,Pearl);
+    if (bHills && bVision)
+    {
+        FVector Ground = Hero->GetActorLocation();
+        Ground.Z = OrcenHills::Height(Ground);
+        const FVector Probe(0.,0.,30.);
+        FHitResult Floor;
+        const FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenHUDTerrain),false,Hero);
+        const bool bWalkable = GetWorld()->LineTraceSingleByChannel(Floor,Ground+Probe,Ground-Probe,ECC_Camera,Query) &&
+            Hero->GetCharacterMovement()->IsWalkable(Floor);
+        const double Slope = bWalkable ?
+            FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Floor.ImpactNormal.Z,0.,1.))) : 0.;
+        Rect(325,28,188,63,Dark);
+        Label(TEXT("HEIGHT  /  SLOPE"),341,35,Gold,.98f);
+        Label(bWalkable ? FString::Printf(TEXT("%.2f m     %.1f deg"),Ground.Z*.01,Slope) :
+            FString::Printf(TEXT("%.2f m     --"),Ground.Z*.01),341,61,Pearl);
+    }
     if (Alerted || Suspicious)
     {
         Rect(30,94,285,32,Dark);

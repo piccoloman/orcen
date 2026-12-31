@@ -291,7 +291,7 @@ private:
     bool bHoldingParry = false;
     float ParryDrained = 0.f;
     float CameraKick = 0.f;
-    float LadderCameraLift = 0.f, LadderCameraPullback = 0.f;
+    float LadderViewBlend = 0.f;
     float LowCoverBlend = 0.f;
     TOptional<FBox> CoverCameraRoof;
     bool bRestoringCoverCamera = false;
@@ -508,6 +508,8 @@ private:
     void RunCoverTest();
     void RunLowCoverTest();
     void RunStairTest();
+    void RunHillsTest();
+    TOptional<bool> RunHillSearchChecks(float Dt);
     void RunCrowdTest();
     void RunSprintTest();
     void RunOpeningTest();
