@@ -25,19 +25,29 @@ void AOrcenFighter::RunCrowdTest()
         int32 Scans = 0, ScannedLeg = INDEX_NONE, Added = 0;
     };
     static FTrack Tracks[7];
-    static int32 Frame = 0, Id = 0, Seen = 0, Total = 0;
+    static int32 Frame = 0, Id = 0, Seen = 0, Total = 0, PriestAdded = 0;
     static float Started = -1.f;
     static bool bShared = true, bAllArrived = false;
     if (++Frame < 4) return;
     const float Time = GetWorld()->GetTimeSeconds();
     const FVector Report(0,0,98);
+    auto SaveCapture = [this]
+    {
+        const FString Dir = FPaths::ProjectSavedDir() / TEXT("TEST_Captures");
+        return IFileManager::Get().MakeDirectory(*Dir,true) && OrcenRecorder::Save(GetWorld(),Dir/TEXT("CROWD"));
+    };
     AOrcenFighter* Guards[7] = {};
+    AOrcenFighter* Healer = nullptr;
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
-        if (It->GuardId >= 1 && It->GuardId <= 6) Guards[It->GuardId] = *It;
+    {
+        if (It->IsPriest()) Healer = *It;
+        else if (It->GuardId >= 1 && It->GuardId <= 6) Guards[It->GuardId] = *It;
+    }
     for (int32 I = 1; I <= 6; ++I)
-        if (!Guards[I] || !Guards[I]->IsAlive() || Time > 36.f)
+        if (!Guards[I] || !Guards[I]->IsAlive() || !Healer || !Healer->IsAlive() || Time > 36.f)
         {
             UE_LOG(LogTemp,Error,TEXT("ORCEN_CROWD_TEST FAIL incomplete roster or search timeout"));
+            SaveCapture();
             FPlatformMisc::RequestExitWithStatus(false,1);
             return;
         }
@@ -76,6 +86,10 @@ void AOrcenFighter::RunCrowdTest()
         Total = Lead->SearchCellCount();
         bShared &= Id > 0 && Lead->SearchCoverageCount() >= Seen;
         Seen = Lead->SearchCoverageCount();
+        // First sightings stay on the shared map if the priest stops escorting.
+        PriestAdded = 0;
+        for (int32 Mark : Lead->CoverageSamples()) PriestAdded += Mark == Healer->GuardId;
+        bShared &= !Healer->SearchPartyId() && !Healer->bFanningOut;
         for (int32 I = 1; I <= 6; ++I)
         {
             auto* G = Guards[I];
@@ -109,7 +123,7 @@ void AOrcenFighter::RunCrowdTest()
     }
     if (Started < 0.f) return;
     bool bOK = bAllArrived && bShared && FMath::Abs(Time - Started - 18.f) < .1f && Total > 900 && Seen >= .7 * Total;
-    int32 Contributions = 0;
+    int32 Contributions = PriestAdded;
     for (int32 I = 1; I <= 6; ++I)
     {
         const auto& T = Tracks[I];
@@ -119,9 +133,9 @@ void AOrcenFighter::RunCrowdTest()
         bOK &= !Guards[I]->SearchPartyId() && !Guards[I]->bSearching &&
             T.Travel > 700. && T.Furthest > 900. && T.Scans >= 2 && T.Stall < 2.f;
     }
+    UE_LOG(LogTemp,Display,TEXT("Crowd priest %d first sightings, %d total first sightings"),PriestAdded,Contributions);
     bOK &= Contributions == Seen;
-    const FString Dir = FPaths::ProjectSavedDir() / TEXT("TEST_Captures");
-    bOK &= IFileManager::Get().MakeDirectory(*Dir,true) && OrcenRecorder::Save(GetWorld(),Dir/TEXT("CROWD"));
+    bOK &= SaveCapture();
     UE_LOG(LogTemp,Display,TEXT("ORCEN_CROWD_TEST %s %.2f s, %d / %d cells, shared %d"),bOK ? TEXT("PASS") : TEXT("FAIL"),
         Time-Started,Seen,Total,bShared);
     FPlatformMisc::RequestExitWithStatus(false,bOK ? 0 : 1);

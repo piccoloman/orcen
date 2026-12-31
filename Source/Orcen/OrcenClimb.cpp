@@ -24,7 +24,7 @@ FVector AOrcenFighter::ClimbDirection() const
 bool AOrcenFighter::FindClimb(FVector WorldDir, FOrcenClimb& Out) const
 {
     const auto* Move = GetCharacterMovement();
-    if (!IsAlive() || Action != EOrcenAction::Idle || !Move->IsMovingOnGround()) return false;
+    if (!IsAlive() || Action != EOrcenAction::Idle || !Move->IsMovingOnGround() || IsUnderLowCover()) return false;
     const FVector Dir = WorldDir.GetSafeNormal2D();
     if (Dir.IsNearlyZero()) return false;
     const FVector Pos = GetActorLocation();
@@ -69,7 +69,8 @@ bool AOrcenFighter::FindClimbAt(FVector Pos, FVector Dir, FOrcenClimb& Out) cons
     // A recessed pedestal can sit more than 30 cm behind its stone lip.
     // Measure the actual reach at the lip, not the narrow stem.
     if (!World->LineTraceSingleByChannel(Wall, Trace, Trace + Dir * 138., ECC_Camera, Query) ||
-        Wall.bStartPenetrating || FMath::Abs(Wall.ImpactNormal.Z) > .2) return false;
+        Wall.bStartPenetrating || FMath::Abs(Wall.ImpactNormal.Z) > .2 ||
+        (Wall.GetComponent() && Wall.GetComponent()->ComponentHasTag(TEXT("OrcenVaultRail")))) return false;
     const FVector In = -Wall.ImpactNormal.GetSafeNormal2D();
     if (In.Dot(Dir) < .45) return false;
     const FVector Along = FVector::CrossProduct(FVector::UpVector, In);
@@ -90,6 +91,7 @@ bool AOrcenFighter::FindClimbAt(FVector Pos, FVector Dir, FOrcenClimb& Out) cons
         FHitResult Surface;
         if (!World->LineTraceSingleByChannel(Surface, Top, Top - FVector(0,0,Limit), ECC_Camera, Query) ||
             Surface.bStartPenetrating || !Move->IsWalkable(Surface)) continue;
+        if (Surface.GetComponent()->GetCollisionObjectType() == OrcenCover::LowRoof) continue;
         const double Rise = Surface.ImpactPoint.Z - Floor.Z;
         if (Rise <= Move->MaxStepHeight || Rise > Limit + .3) continue;
         // Resolve the real lip at capstone height, including projecting trim.
@@ -107,6 +109,7 @@ bool AOrcenFighter::FindClimbAt(FVector Pos, FVector Dir, FOrcenClimb& Out) cons
         FHitResult Support;
         if (!World->LineTraceSingleByChannel(Support, End + FVector(0,0,3), End - FVector(0,0,3), ECC_Camera, Query) ||
             !Move->IsWalkable(Support)) continue;
+        if (Support.GetComponent()->GetCollisionObjectType() == OrcenCover::LowRoof) continue;
         End.Z = Support.ImpactPoint.Z + Half + Hover;
         const FVector Across = End + FVector(0,0,5);
         const double Gap = (Lip - Pos).Dot(In);
@@ -164,7 +167,7 @@ void AOrcenFighter::CommitClimb(const FOrcenClimb& Path)
     const bool bLadder = ClimbPath.Mode == EOrcenTraversal::LadderUp || ClimbPath.Mode == EOrcenTraversal::LadderDown;
     const bool bVault = ClimbPath.Mode == EOrcenTraversal::Vault;
     // Keep a crouched vault quiet during the drop as well as on landing.
-    if (!bLadder && !bVault) bCrouchedStance = false;
+    if (!bLadder && !bVault) SetCrouchedStance(false);
     if (bLadder)
     {
         RungDistanceLeft = 0.;
@@ -190,18 +193,34 @@ void AOrcenFighter::CommitClimb(const FOrcenClimb& Path)
         (Rise > 0.f ? TEXT("ladder_up") : TEXT("ladder_down")) : TEXT("climb"), *this, nullptr, Rise);
 }
 
-bool AOrcenFighter::ClearStep(FVector End) const
+bool AOrcenFighter::ClearStep(FVector End, bool bLowRoof) const
 {
     const FVector Pos = GetActorLocation();
     if (FMath::Abs(End.Z-Pos.Z)>4.) return false;
-    if (Pos.Equals(End,.01)) return true;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenGroundStep),false,this);
     const auto* Capsule = GetCapsuleComponent();
-    if (GetWorld()->SweepTestByChannel(Pos,End,FQuat::Identity,ECC_Pawn,Capsule->GetCollisionShape(),Query))
+    const double Height = Capsule->GetScaledCapsuleHalfHeight();
+    const bool bInPlace = Pos.Equals(End, .01);
+    FCollisionResponseParams Response;
+    if (bLowRoof)
+    {
+        // Keep the standing capsule against walls and pawns, with just the
+        // low-roof channel tested using the actual crouched height.
+        Response.CollisionResponse.SetResponse(OrcenCover::LowRoof, ECR_Ignore);
+        const FCollisionObjectQueryParams Roofs(OrcenCover::LowRoof);
+        const double Half = OrcenCover::CrouchedClearance * Capsule->GetShapeScale() * .5;
+        const FVector Lower(0, 0, Half - Height);
+        const FCollisionShape Low = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Half);
+        if (bInPlace)
+            return !GetWorld()->OverlapAnyTestByObjectType(Pos + Lower, FQuat::Identity, Roofs, Low, Query);
+        if (GetWorld()->SweepTestByObjectType(Pos + Lower, End + Lower, FQuat::Identity, Roofs, Low, Query))
+            return false;
+    }
+    if (bInPlace) return true;
+    if (GetWorld()->SweepTestByChannel(Pos,End,FQuat::Identity,ECC_Pawn,Capsule->GetCollisionShape(),Query,Response))
         return false;
     // A clear capsule alone cannot distinguish a flat walk from a drop.
     const int32 Samples = FMath::Max(1,FMath::CeilToInt(FVector::Dist2D(Pos,End)/30.));
-    const double Height = Capsule->GetScaledCapsuleHalfHeight();
     for (int32 I=1; I<=Samples; ++I)
     {
         const FVector Point = FMath::Lerp(Pos,End,double(I)/Samples);
@@ -214,6 +233,9 @@ bool AOrcenFighter::ClearStep(FVector End) const
 
 void AOrcenFighter::BeginApproach(FVector End, AOrcenFighter* Victim, const FOrcenClimb* Path)
 {
+    if (!Victim && IsUnderLowCover()) return;
+    bLowTakedown = Victim && NeedsLowTakedown(Victim);
+    if (bLowTakedown) SetCrouchedStance(true);
     StepVictim = Victim;
     StepMode = Path ? Path->Mode : EOrcenTraversal::None;
     StepLanding = Path ? Path->Landing : FVector::ZeroVector;
@@ -240,12 +262,17 @@ void AOrcenFighter::AdvanceApproach(float Dt)
 {
     const FVector Pos = GetActorLocation();
     auto Cancel = [&] { SetAction(EOrcenAction::Idle); };
-    if (!GetCharacterMovement()->IsMovingOnGround()) return Cancel();
+    if (!GetCharacterMovement()->IsMovingOnGround() || (!ApproachingStealth() && IsUnderLowCover())) return Cancel();
     AOrcenFighter* Target = StepVictim.Get();
     FOrcenClimb Path;
     if (ApproachingStealth())
     {
         if (!Target || !CanAmbush(Target)) return Cancel();
+        if (!bLowTakedown && NeedsLowTakedown(Target))
+        {
+            bLowTakedown = true;
+            SetCrouchedStance(true);
+        }
         const FVector Gap = Target->GetActorLocation()-Pos;
         const double Distance = FMath::Max(0.,Gap.Size2D()-OrcenTuning().StealthReach+1.);
         if (Gap.GetSafeNormal2D().Dot(StepHeading)<.85 || Distance>StepAllowance()+6.) return Cancel();
@@ -258,6 +285,7 @@ void AOrcenFighter::AdvanceApproach(float Dt)
     Face(Toward,Dt);
     const double Distance = FVector::Dist2D(Pos,StepGoal);
     const double Step = FMath::Min(Distance,(bCrouchedStance ? 330. : 390.)*Dt);
+    if (IsLowTakedown() && !ClearStep(Pos + Toward * Step, true)) return Cancel();
     FHitResult Hit;
     AddActorWorldOffset(Toward*Step,true,&Hit);
     if (Hit.bBlockingHit) return Cancel();
@@ -386,7 +414,7 @@ bool AOrcenFighter::CanJoinLadder(bool bFromTop, const AOrcenFighter** Opponent)
             Player = *It;
             continue;
         }
-        bAllies = true;
+        bAllies |= It->IsGuard();
         if ((It->Traversal() == EOrcenTraversal::LadderDown) != bFromTop ||
             It->Priest.bReturningOnLadder) return false;
         if (IsPriest() && (It->LadderBlocked() || It->IsLadderAttacking())) return false;
@@ -424,7 +452,10 @@ bool AOrcenFighter::FindGalleryMove(FVector Pos, FVector Dir, FOrcenClimb& Out, 
 {
     using namespace OrcenGallery;
     const bool bTop = FMath::Abs(Pos.Z-DeckZ-GalleryStandOffset)<5.;
-    if (!bTop && FMath::Abs(Pos.Z-GalleryStandOffset)>5.) return false;
+    const double StepZ = StairHeight(Pos);
+    const bool bOnSteps = StepZ > 0. &&
+        FMath::Abs(Pos.Z-GalleryStandOffset-StepZ) <= GetCharacterMovement()->MaxStepHeight;
+    if (!bTop && !bOnSteps && FMath::Abs(Pos.Z-GalleryStandOffset)>5.) return false;
     const UWorld* World = GetWorld();
     const FCollisionShape Shape = GetCapsuleComponent()->GetCollisionShape();
     FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenGalleryTraversal), false, this);
@@ -468,38 +499,63 @@ bool AOrcenFighter::FindGalleryMove(FVector Pos, FVector Dir, FOrcenClimb& Out, 
         return bEntryClear;
     }
 
-    if (Kind || !bTop || !Contains(Pos)) return false;
+    if (Kind || (!bOnSteps && (!bTop || !Contains(Pos)))) return false;
     FHitResult Wall;
-    const FVector Probe = Pos - FVector(0,0,30.);
-    if (!World->LineTraceSingleByChannel(Wall, Probe, Probe+Dir*110., ECC_Camera, Query) ||
-        Wall.bStartPenetrating || FMath::Abs(Wall.ImpactNormal.Z)>.1) return false;
+    const FVector Probe = Pos - FVector(0,0,bOnSteps ? GalleryStandOffset-GetCharacterMovement()->MaxStepHeight-1. : 30.);
+    constexpr double BraceDistance = 46.;
+    const double Reach = bOnSteps ? FMath::Max(110.,BraceDistance+StepAllowance()) : 110.;
+    if (!World->LineTraceSingleByChannel(Wall, Probe, Probe+Dir*Reach, ECC_Camera, Query) ||
+        Wall.bStartPenetrating || FMath::Abs(Wall.ImpactNormal.Z)>.1 ||
+        !Wall.GetComponent() || !Wall.GetComponent()->ComponentHasTag(TEXT("OrcenVaultRail"))) return false;
     const FVector In = -Wall.ImpactNormal.GetSafeNormal2D();
     if (In.Dot(Dir) < .55) return false;
     FVector Lip = Wall.ImpactPoint;
     Lip.Z = DeckZ+RailHeight;
-    const FVector Inner = Lip + In*RailWidth;
-    const bool bEndRail = FMath::Abs(FMath::Abs(Inner.X)-InnerX) < 2. && In.X*Inner.X < -1000.;
-    const bool bSideRail = FMath::Abs(FMath::Abs(Inner.Y)-InnerY) < 2. && In.Y*Inner.Y < -1000.;
-    if (!bEndRail && !bSideRail) return false;
-    if (bSideRail)
+    if (bOnSteps)
     {
-        const double StairX = Inner.X*FMath::Sign(Inner.Y);
-        if (StairX >= StairStart-24. && StairX <= StairEnd+24.) return false;
+        // A vault over a marked guard follows its cap, including the
+        // neighboring section when the capsule straddles a riser.
+        const FVector Over = Lip+In*(RailWidth*.5);
+        const double Limit = StairRailHeight+GetCharacterMovement()->MaxStepHeight;
+        FHitResult Cap;
+        if (!World->SweepSingleByChannel(Cap,FVector(Over.X,Over.Y,Pos.Z+Limit+3.),
+            FVector(Over.X,Over.Y,Pos.Z),FQuat::Identity,ECC_Camera,Shape,Query) ||
+            Cap.bStartPenetrating || Cap.GetComponent()!=Wall.GetComponent()) return false;
+        Lip.Z = Cap.Location.Z-Shape.GetCapsuleHalfHeight();
+        if (Lip.Z > Pos.Z-GalleryStandOffset+Limit) return false;
     }
 
-    FVector Near = Lip - In*FMath::Min((Lip-Pos).Dot(In), 46.);
+    FVector Near = Lip - In*FMath::Min((Lip-Pos).Dot(In), BraceDistance);
     Near.Z = Pos.Z;
     Out = {Pos, Near, Lip, FVector::ZeroVector, In, GetActorQuat(), EOrcenTraversal::Vault};
     const FVector Release = VaultRelease(Out);
     const FVector High(Near.X, Near.Y, Release.Z);
     if (!Clear(Pos, Near) || !Clear(Near, High) || !Clear(High, Release)) return false;
     // Predict the entire falling capsule, including shoulders passing stone
-    // fixtures below the rail. Choose a clear courtyard landing before takeoff.
+    // fixtures below the rail. A walking capsule may rest across two
+    // treads, so measure its support rather than tracing only the centre.
     for (double Travel : {110., 172., 65.})
     {
         FVector End = Release + In*Travel;
         End.Z = GalleryStandOffset;
-        if (!Supported(End)) continue;
+        const double TreadZ = StairHeight(End);
+        if (TreadZ > 0.)
+        {
+            FHitResult Floor;
+            const FVector Above(End.X,End.Y,Release.Z);
+            if (!World->SweepSingleByChannel(Floor,Above,End-FVector(0,0,GalleryStandOffset),
+                FQuat::Identity,ECC_Pawn,Shape,Query) || Floor.bStartPenetrating ||
+                Cast<APawn>(Floor.GetActor()) || !GetCharacterMovement()->IsWalkable(Floor) ||
+                FMath::Abs(Floor.ImpactPoint.Z-TreadZ) > GetCharacterMovement()->MaxStepHeight) continue;
+            End.Z = Floor.Location.Z + (GalleryStandOffset - Shape.GetCapsuleHalfHeight());
+        }
+        else
+        {
+            const FVector Deck(End.X,End.Y,DeckZ+GalleryStandOffset);
+            if (bOnSteps && Contains(Deck) && Deck.Z < Release.Z && Supported(Deck)) End = Deck;
+            else if (!Supported(End)) continue;
+        }
+        if (End.Z >= Release.Z) continue;
         FVector A = Release;
         bool bClear = true;
         for (int32 J=1; J<=12; ++J)
@@ -578,24 +634,25 @@ float AOrcenFighter::LadderImpactFraction() const
 
 bool AOrcenFighter::ShouldClearLadder() const
 {
-    if (!Kind || IsPriest() || Traversal()!=EOrcenTraversal::LadderUp ||
+    if (!IsGuard() || IsPriest() || Traversal()!=EOrcenTraversal::LadderUp ||
         HP <= OrcenTuning().KnifeDamage) return false;
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
-        if (It->Kind && !It->Priest.bReturningOnLadder && It->Traversal()==EOrcenTraversal::LadderUp &&
+        if (It->IsGuard() && !It->Priest.bReturningOnLadder && It->Traversal()==EOrcenTraversal::LadderUp &&
             It->LadderPhase < LadderPhase) return true;
     return false;
 }
 
 void AOrcenFighter::BeginLadderAttack()
 {
-    if (IsPriest() || IsLadderAttacking() || LadderStaggerRemaining > 0.f) return;
+    if (IsPriest() || (IsBystander() && !IsBystanderRetaliating()) ||
+        IsLadderAttacking() || LadderStaggerRemaining > 0.f) return;
     AOrcenFighter* Target = LadderTarget();
     if (!Target) return;
     // Make room for a following fighter before attacking onto the deck.
     // A blocked exit or an opponent on the rungs still calls for a fight.
     if (!bLadderBlocked && !Target->IsOnLadder() && Target->GetActorLocation().Z>OrcenGallery::DeckZ &&
         ShouldClearLadder()) return;
-    if (Kind && !bHasContact)
+    if (IsGuard() && !bHasContact)
     {
         // Two people grappling on the same rungs (or physically contesting
         // a dismount) can identify one another even outside the patrol cone.
@@ -626,7 +683,7 @@ bool AOrcenFighter::AdvanceLadderFight(float Dt)
         LadderStaggerRemaining = FMath::Max(0.f,LadderStaggerRemaining-Dt);
         return true;
     }
-    if (Kind && !IsLadderAttacking()) BeginLadderAttack();
+    if ((IsGuard() || IsBystanderRetaliating()) && !IsLadderAttacking()) BeginLadderAttack();
     if (!IsLadderAttacking()) return false;
     const float Impact = StrikeImpact(Kind);
     const float Before = LadderAttackTime;

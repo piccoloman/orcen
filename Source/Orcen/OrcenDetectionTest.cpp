@@ -215,11 +215,11 @@ void AOrcenFighter::RunDetectionTest()
                 Observer->SearchSecondsLeft()==Ally->SearchSecondsLeft(),
                 TEXT("helper resumes its assignment on the original shared deadline"));
             CheckTime=-1.f;
-            // Preserve the sight distance and bearing from capture 123207.
-            // The steps now occupy the original observer's position.
-            const FVector Offset(250.,0.,0.);
-            Place(Observer,FVector(544.98,-1481.2,98.15)+Offset,178.36);
-            SetActorLocation(FVector(-667.842,-686.722,98.15)+Offset);
+            // Replay the distance and relative viewing angle from 12:32:07
+            // down the open aisle. The old ray crosses the raised font.
+            const FVector Eye(1120.,0.,98.15), Gap(-1212.822,794.478,0.);
+            Place(Observer,Eye,180.+178.36-Gap.Rotation().Yaw);
+            SetActorLocation(Eye-FVector(Gap.Size(),0.,0.));
             Check(FMath::IsNearlyEqual(Observer->GetDistanceTo(this),1449.87f,.2f) && bCrouchedStance,
                 TEXT("recreate crouching at the outer edge of sight"));
         }
@@ -303,12 +303,37 @@ void AOrcenFighter::RunDetectionTest()
                 Observer->LastKnown.Equals(Shared) && !Observer->bHasContact;
         };
         auto Turn = [&]() { return FMath::Abs(Ally->GetActorRotation().Yaw); };
+        // The inner hearing circle is inclusive. An interrupted guard can
+        // look at a point heard there, but cannot follow silent motion.
+        for (double Range : {200.,201.})
+        {
+            Place(Ally,Eye,0.);
+            Place(this,Front,0.);
+            bCrouchedStance = false;
+            Ally->UpdateEnemy(.01f,this);
+            Ally->SetAction(EOrcenAction::Stagger,.05f);
+            const FVector Step = Eye+FVector(0.,Range,0.);
+            SetActorLocation(Step);
+            GetCharacterMovement()->Velocity = FVector(250.,0.,0.);
+            Ally->UpdateEnemy(.05f,this);
+            Ally->Advance(.05f,this);
+            const bool bStored = Ally->CombatStep.Point.IsSet() && Ally->CombatStep.Point->Equals(Step);
+            const bool bStayed = Turn()<.01 && !Ally->bHasContact && Ally->LastKnown.Equals(Front);
+            Place(this,Eye-FVector(0.,Range,0.),0.);
+            bCrouchedStance = true;
+            Ally->UpdateEnemy(.05f,this);
+            Check(bStayed && !Ally->bHasContact && Ally->LastKnown.Equals(Front) &&
+                (Range==200. ? bStored && FMath::IsNearlyEqual(Ally->GetActorRotation().Yaw,30.,.01) :
+                    !bStored && Turn()<.01),
+                TEXT("only the inner footstep survives stagger and the turn follows its sound, never the silent player"));
+            Ally->EndSearch();
+        }
         Check(CrossBehind(300.,false,0.f) && Turn()<1.,TEXT("losing the cone breaks even continuous tracking"));
         Check(CrossBehind(300.,true,220.f) && Turn()<1.,TEXT("crouched footsteps behind a pursuer stay quiet"));
         Check(CrossBehind(500.,false,300.f) && Turn()<1.,TEXT("running outside hearing range leaves the report alone"));
         Check(CrossBehind(500.,false,0.f,true) && Turn()>10.,TEXT("a louder roll orients the pursuer at five metres"));
-        Check(CrossBehind(300.,false,300.f) && Turn()>10. && Turn()<20.,
-            TEXT("close footsteps turn only the listener without giving instant sight"));
+        Check(CrossBehind(300.,false,300.f) && FMath::IsNearlyEqual(Turn(),30.,.01),
+            TEXT("close footsteps turn only the pursuer at 600 degrees per second without giving instant sight"));
         const int32 ChaseId = Ally->SearchPartyId();
         const bool bCalled = Observer->IsListening() && ChaseId && Observer->SearchPartyId()==ChaseId;
         Observer->UpdateEnemy(OrcenTuning().ChaseReaction,this);
@@ -335,7 +360,10 @@ void AOrcenFighter::RunDetectionTest()
         GetCharacterMovement()->Velocity = FVector(220.,0.,0.);
         {
             TGuardValue<float> Loud(OrcenTuning().HearingDistance,800.f);
-            for (int32 I=0; I<12; ++I) Ally->UpdateEnemy(.05f,this);
+            Ally->UpdateEnemy(.05f,this);
+            Check(Ally->bSearching && FMath::IsNearlyEqual(Turn(),164.,.01),
+                TEXT("searchers still turn to a muffled footstep at 320 degrees per second"));
+            for (int32 I=1; I<12; ++I) Ally->UpdateEnemy(.05f,this);
         }
         Check(!Ally->HasSight(this) && Turn()<1. && !Ally->bHasContact && Ally->LastKnown.Equals(Last) &&
             Observer->LastKnown.Equals(OtherLast) && Ally->SearchPartyId()==PartyId && PartyId &&

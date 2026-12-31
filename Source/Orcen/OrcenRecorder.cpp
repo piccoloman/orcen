@@ -73,7 +73,9 @@ namespace
         ORCEN_VALUE(AlertRadius);
         ORCEN_VALUE(ClimbHeight); ORCEN_VALUE(ClimbDuration);
         ORCEN_VALUE(ApproachDistance); ORCEN_VALUE(ChaseCallInterval); ORCEN_VALUE(ChaseReaction);
+        ORCEN_VALUE(CombatTurnRate);
         ORCEN_VALUE(MaxStamina); ORCEN_VALUE(SprintDrain); ORCEN_VALUE(StaminaRecovery); ORCEN_VALUE(SprintRestartPercent);
+        ORCEN_VALUE(ExhaustedSlowdownPercent);
         ORCEN_VALUE(KnifeDamage); ORCEN_VALUE(KnifeReach); ORCEN_VALUE(KnifeWindup); ORCEN_VALUE(KnifeRecovery);
         ORCEN_VALUE(RollStaminaCost); ORCEN_VALUE(RollDistance); ORCEN_VALUE(RollDuration);
         ORCEN_VALUE(InvulnStart); ORCEN_VALUE(InvulnEnd);
@@ -115,7 +117,7 @@ namespace
             First = false;
             S += FString::Printf(TEXT("{\"id\":%d,\"kind\":%d,\"pos\":%s,\"vel\":%s,\"yaw\":%.2f,\"hp\":%.2f,\"max_hp\":%.2f,")
                 TEXT("\"state\":\"%s\",\"progress\":%.3f,\"remaining\":%.3f,\"awareness\":%.3f,\"alert\":%d,\"search\":%d,\"wounded\":%d,\"followup\":%d"),
-                F.GuardId, F.Kind, *Vec(F.GetActorLocation()), *Vec(F.GetVelocity()), F.GetActorRotation().Yaw, F.HP, F.MaxHP,
+                F.GuardId, F.RosterKind(), *Vec(F.GetActorLocation()), *Vec(F.GetVelocity()), F.GetActorRotation().Yaw, F.HP, F.MaxHP,
                 *F.ActionName(), F.ActionProgress(), F.ActionRemaining(), F.Awareness, F.bAlerted, F.bSearching, F.bSurvivedTakedown, F.bFollowup);
             if (F.Kind)
             {
@@ -123,8 +125,16 @@ namespace
                 // pushing against cover can still have a nonzero steering vector.
                 const FVector Steering = F.GetLastMovementInputVector();
                 if (F.IsPriest())
+                {
                     S += FString::Printf(TEXT(",\"healing_target\":%d,\"priest_protector\":%d,\"seeking_guards\":%d,\"priest_goal\":%s"),
                         IdOf(F.HealingTarget()), IdOf(F.PriestProtector()), F.SeekingGuards(), *Vec(F.PriestGoal()));
+                    if (const auto* Lead = F.EscortSearchLeader())
+                        S += FString::Printf(TEXT(",\"escort_search_leader\":%d,\"first_seen_by_guard\":%d"),
+                            IdOf(Lead), F.SearchContribution());
+                }
+                if (F.IsBystander())
+                    S += FString::Printf(TEXT(",\"fleeing\":%d,\"seeking_help\":%d,\"retaliating\":%d"),
+                        F.IsBystanderFleeing(), F.IsBystanderSeekingHelp(), F.IsBystanderRetaliating());
                 if (F.IsAlive() && !Steering.IsNearlyZero())
                     S += FString::Printf(TEXT(",\"steering\":%s,\"route_point\":%s"),
                         *Vec(Steering), *Vec(F.RouteWaypoint()));
@@ -138,14 +148,34 @@ namespace
                     S += FString::Printf(TEXT(",\"calling\":%d,\"listening\":%d,\"report_source\":%d"),
                         F.IsCalling(), F.IsListening(), F.ReportSourceId());
                 if (F.IsCheckingLadderSound()) S += TEXT(",\"checking_ladder_sound\":1");
-                if (F.bSearching || F.bAlerted)
+                if (F.IsGuard() && (F.bSearching || F.bAlerted))
                     S += FString::Printf(TEXT(",\"last_known\":%s,\"search_destination\":%s"),
                         *Vec(F.LastSeenLocation()), *Vec(F.SearchDestination()));
+                if (F.IsGuard() && F.bAlerted && !F.bSearching)
+                    S += FString::Printf(TEXT(",\"pursuit_heading\":%s,\"heading_from_motion\":%d"),
+                        *Vec(F.InitialSearchHeading()), F.HasObservedHeading());
                 if (F.bFanningOut && F.IsAlive())
+                {
                     S += FString::Printf(TEXT(",\"search_leg\":%d,\"scanning\":%d,\"search_seconds_left\":%.3f,\"search_radius_cm\":%.3f,")
                         TEXT("\"inspecting\":%d,\"coordinating\":%d,\"search_heading\":%s,\"seen_cells\":%d,\"search_cells\":%d,\"first_seen_by_guard\":%d"),
                         F.SearchLeg, F.bScanning, F.SearchSecondsLeft(), F.CoverageRadius(), F.bInspecting, F.bCoordinating,
                         *Vec(F.InitialSearchHeading()), F.SearchCoverageCount(), F.SearchCellCount(), F.SearchContribution());
+                    const auto Area = F.SearchArea();
+                    const double Extension = Area.Extension(F.CoverageRadius());
+                    if (Extension > 0.)
+                    {
+                        S += FString::Printf(TEXT(",\"search_extension_cm\":%.3f,\"search_extension_origin\":%s,\"search_extension_directions\":["),
+                            Extension, *Vec(Area.Exit));
+                        for (int32 I = 0; I < Area.Directions.Num(); ++I)
+                        {
+                            if (I > 0) S += TEXT(",");
+                            S += Vec(Area.Directions[I]);
+                        }
+                        S += TEXT("]");
+                        if (Area.bGallery.IsSet())
+                            S += FString::Printf(TEXT(",\"search_extension_gallery\":%d"), Area.bGallery.GetValue());
+                    }
+                }
                 if (OrcenTuning().bVisionCones && F.bFanningOut && F.IsAlive() &&
                     (!F.SearchLeader() || F.IsSearchLeader()))
                 {
@@ -199,6 +229,8 @@ namespace
                     View.Yaw, View.Pitch, F.bCrouchedStance, F.IsInvulnerable(), IdOf(F.GetCounterTarget()),
                     IdOf(F.GetStealthTarget()), *Vec(F.RollDirection));
             }
+            if (F.Kind && F.bCrouchedStance) S += TEXT(",\"crouched\":1");
+            if (F.IsUnderLowCover()) S += TEXT(",\"low_cover\":1");
             S += FString::Printf(TEXT(",\"airborne\":%d,\"climbing\":%d,\"on_ladder\":%d"),
                 F.IsAirborne(), F.IsClimbing(), F.IsOnLadder());
             if (F.IsOnLadder())
@@ -249,6 +281,9 @@ void Event(const TCHAR* Name, const AOrcenFighter& Actor, const AOrcenFighter* O
         TEXT("\"type\":\"event\",\"name\":\"%s\",\"actor\":%d,\"other\":%d,\"amount\":%.3f,\"hp\":%.2f,\"state\":\"%s\",\"remaining\":%.4f,\"pos\":%s,\"yaw\":%.2f"),
         Name, Actor.GuardId, IdOf(Other), Amount, Actor.HP, *Actor.ActionName(), Actor.ActionRemaining(),
         *Vec(Actor.GetActorLocation()), Actor.GetActorRotation().Yaw);
+    if (Actor.IsBystander() || (Other && Other->IsBystander()))
+        Fields += FString::Printf(TEXT(",\"actor_kind\":%d,\"other_kind\":%d"),
+            Actor.RosterKind(), Other ? Other->RosterKind() : -1);
     // The fade may fit between sampled frames. Preserve its exact fraction
     // on contact, before a stagger can interrupt the roll.
     if (!Actor.Kind && Actor.Action == EOrcenAction::Roll)
@@ -269,12 +304,16 @@ void Event(const TCHAR* Name, const AOrcenFighter& Actor, const AOrcenFighter* O
 void GuardCall(const AOrcenFighter& Source, const AOrcenFighter& Recipient, const FVector& LastKnown,
     const AOrcenFighter* Body)
 {
-    History.Append(FPlatformTime::Seconds(), FString::Printf(
+    FString Fields = FString::Printf(
         TEXT("\"type\":\"event\",\"name\":\"guard_call\",\"source\":%d,\"recipient\":%d,\"reported_pos\":%s,\"distance\":%.2f,")
         TEXT("\"party_id\":%d,\"body_search\":%d,\"source_in_sweep\":%d,\"source_has_contact\":%d,\"body_id\":%d"),
         Source.GuardId, Recipient.GuardId, *Vec(LastKnown), Source.GetDistanceTo(&Recipient),
         Body ? Recipient.SearchPartyId() : Source.SearchPartyId(), Body || Source.IsBodySearch(),
-        Source.bFanningOut, Source.bHasContact, IdOf(Body)));
+        Source.bFanningOut, Source.bHasContact, IdOf(Body));
+    if (Source.IsBystander() || Recipient.IsBystander())
+        Fields += FString::Printf(TEXT(",\"source_kind\":%d,\"recipient_kind\":%d"),
+            Source.RosterKind(), Recipient.RosterKind());
+    History.Append(FPlatformTime::Seconds(),MoveTemp(Fields));
 }
 
 void Tuning(UWorld* World)
@@ -313,7 +352,7 @@ bool Save(UWorld* World, const FString& BasePath, double Now)
     FString Output = FString::Printf(TEXT("{\"type\":\"session\",\"version\":3,\"build\":\"%s\",\"window_s\":%d,")
         TEXT("\"clock\":\"real seconds relative to capture\",\"units\":\"cm, degrees, seconds\",")
         TEXT("\"kinds\":[\"player\""), *Build, WindowSeconds);
-    for (int32 Kind=1; Kind<=UE_ARRAY_COUNT(OrcenTuning().Enemies); ++Kind)
+    for (int32 Kind=1; Kind<=AOrcenGameMode::MaxRosterKind; ++Kind)
         Output += FString::Printf(TEXT(",\"%s\""),*FString(AOrcenGameMode::KindName(Kind)).ToLower());
     Output += TEXT("],\"ids\":[\"player\"");
     FString Sparse;

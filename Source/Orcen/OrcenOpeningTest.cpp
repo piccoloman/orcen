@@ -44,7 +44,7 @@ void AOrcenFighter::RunOpeningTest()
     };
     AOrcenFighter* G[8] = {};
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
-        if (It->GuardId > 0 && It->GuardId <= 7) G[It->GuardId] = *It;
+        if (It->IsGuard() && It->GuardId > 0 && It->GuardId <= 7) G[It->GuardId] = *It;
     for (int32 I = 1; I <= 7; ++I)
         if (!G[I] || (I != 1 && !G[I]->IsAlive()) || !G[I]->IsActorTickEnabled())
         {

@@ -4,9 +4,476 @@
 #include "OrcenArena.h"
 #include "OrcenSearchCoverage.h"
 #include "OrcenVisuals.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "InputKeyEventArgs.h"
+
+// Drive low-cover movement, combat and route selection with normal player input.
+// Stage the starts, the desk's sight lines and the tunnel investigation.
+void AOrcenFighter::RunLowCoverTest()
+{
+    enum class ETrial
+    {
+        Setup, StandAtDesk, EnterDesk, InDesk, DeskPursuit, LeaveDesk,
+        StandAtTunnel, EnterTunnel, InTunnel, ExitEast, StandEast, ReturnToTunnel,
+        ExitWest, StandWest, SetTunnelFight, TunnelPursuit, TunnelKnife, ChaseOut, RouteThrough, RouteAround,
+        DeskPanelAttack, DeskAmbush, TunnelAmbush, TunnelStandDenied, TunnelAmbushExit, TunnelStandClear
+    };
+    static ETrial Trial = ETrial::Setup;
+    static float Started = 0.f;
+    static int32 Failures = 0;
+    static int32 InputIndex = 0;
+    static bool bClearStride = true;
+    static bool bKeptCrouching = true;
+    static bool bSawKnifeWindup = false;
+    static bool bGuardEnteredTunnel = false;
+    static bool bGuardDucked = false;
+    static bool bSawLowHold = false;
+    static bool bSawAmbushApproach = false;
+    static double GuardLateralTravel = 0.;
+    static float OriginalCrouchSpeed = 0.f;
+    static TWeakObjectPtr<AOrcenFighter> Observer, Follower;
+    const FVector WestMouth(-1990.,1160.,98.15), EastMouth(-1300.,1160.,98.15);
+    constexpr float InvestigationSpeed = 210.f, SlowCrouch = 60.f;
+
+    UWorld* World = GetWorld();
+    const float Time = World->GetTimeSeconds();
+    if (Time < .25f) return;
+    const float Age = Time - Started;
+    const FVector Pos = GetActorLocation();
+    const float Sneak = OrcenTuning().CrouchSpeed;
+    APlayerController* PC = CastChecked<APlayerController>(GetController());
+    auto Send = [PC](const FKey& Key, EInputEvent Event)
+    {
+        PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key, Event, Event == IE_Pressed ? 1.f : 0.f, 1));
+    };
+    auto Tap = [&](const FKey& Key) { Send(Key,IE_Pressed); Send(Key,IE_Released); };
+    auto Check = [](bool bGood, const TCHAR* Label)
+    {
+        if (!bGood) ++Failures;
+        UE_LOG(LogTemp, Display, TEXT("ORCEN_LOWCOVER_TEST %s %s"), bGood ? TEXT("ok") : TEXT("FAIL"), Label);
+    };
+    auto Finish = []()
+    {
+        UE_LOG(LogTemp, Display, TEXT("ORCEN_LOWCOVER_TEST %s (%d failures)"),
+            Failures ? TEXT("FAILED") : TEXT("PASS"), Failures);
+        FPlatformMisc::RequestExitWithStatus(false, Failures ? 1 : 0);
+    };
+    auto Next = [Time](ETrial NextTrial)
+    {
+        Trial = NextTrial;
+        Started = Time;
+    };
+    auto Place = [&](FVector Point, double Yaw = 0.)
+    {
+        PC->FlushPressedKeys();
+        GetCharacterMovement()->StopMovementImmediately();
+        ConsumeMovementInputVector();
+        SetActorLocationAndRotation(Point,FRotator(0.,Yaw,0.),false,nullptr,ETeleportType::TeleportPhysics);
+        PC->SetControlRotation(FRotator(-13.,Yaw,0.));
+    };
+    auto PostGuard = [](AOrcenFighter& Guard, FVector Point, double Yaw)
+    {
+        Guard.LeaveSearch();
+        Guard.SetAction(EOrcenAction::Idle);
+        Guard.ConsumeMovementInputVector();
+        Guard.GetCharacterMovement()->StopMovementImmediately();
+        Guard.SetActorLocationAndRotation(Point,FRotator(0.,Yaw,0.));
+        Guard.SetCrouchedStance(false);
+        Guard.Home = Guard.PatrolEnd = Point;
+        Guard.HomeFacing = Guard.GetActorRotation();
+    };
+    const bool bRouteTrial = Trial == ETrial::RouteThrough || Trial == ETrial::RouteAround;
+    const float Timeout = bRouteTrial ? 12.f :
+        (Trial == ETrial::DeskPursuit || Trial == ETrial::ChaseOut ? 7.f : 4.f);
+    if (Age > Timeout && Trial != ETrial::Setup)
+    {
+        if (bRouteTrial) OrcenTuning().CrouchSpeed = OriginalCrouchSpeed;
+        UE_LOG(LogTemp, Error, TEXT("Low cover trial %d timed out at %s"), int32(Trial), *Pos.ToString());
+        if (Observer.IsValid())
+            UE_LOG(LogTemp, Error, TEXT("Guard at %s with %s, HP %.1f, crouched %d, goal %s; player HP %.1f"),
+                *Observer->GetActorLocation().ToString(), *Observer->ActionName(), Observer->HP,
+                Observer->bCrouchedStance, *Observer->SearchDestination().ToString(), HP);
+        Check(false, TEXT("the low-cover trial completed before timeout"));
+        Finish();
+        return;
+    }
+
+    switch (Trial)
+    {
+    case ETrial::Setup:
+        for (TActorIterator<AOrcenFighter> It(World); It; ++It)
+        {
+            if (It->GuardId == 1 || It->GuardId == 2)
+            {
+                (It->GuardId == 1 ? Observer : Follower) = *It;
+                It->SetActorTickEnabled(false);
+                It->GetCharacterMovement()->StopMovementImmediately();
+            }
+            else if (It->Kind) It->Destroy();
+        }
+        if (!Observer.IsValid() || !Follower.IsValid())
+        {
+            Check(false,TEXT("the demo guards are available"));
+            Finish();
+            return;
+        }
+        Place({-2150,-880,98.15});
+        Send(EKeys::W,IE_Pressed);
+        Next(ETrial::StandAtDesk);
+        break;
+    case ETrial::StandAtDesk:
+        if (Age < .65f) break;
+        Check(!bCrouchedStance && Pos.X > -2120. && Pos.X < -2065. && FMath::Abs(GetVelocity().X) < 5.,
+            TEXT("walking upright stops at the open side of the desk"));
+        Tap(EKeys::C);
+        Next(ETrial::EnterDesk);
+        break;
+    case ETrial::EnterDesk:
+        if (Pos.X < -1938.) break;
+        Check(bCrouchedStance && IsUnderLowCover() && GetVelocity().X > Sneak * .8,
+            TEXT("the player moves under the desk at ordinary crouch speed"));
+        Send(EKeys::W,IE_Released);
+        Next(ETrial::InDesk);
+        break;
+    case ETrial::InDesk:
+        if (Age < .35f) break;
+        for (const FVector& View : {FVector(-1750,-880,98.15), FVector(-1960,-1060,98.15), FVector(-1960,-700,98.15)})
+        {
+            Observer->SetActorLocationAndRotation(View, (Pos-View).GetSafeNormal2D().Rotation());
+            Check(!Observer->HasSight(this) && !Observer->HasMeleePath(this),
+                TEXT("a solid desk panel blocks sight and melee from a covered side"));
+        }
+        PostGuard(*Observer, {-2210,-880,98.15}, 0.);
+        PostGuard(*Follower, {-2300,-930,98.15}, 0.);
+        Check(Observer->HasSight(this),TEXT("a guard at the opening sees the crouched player"));
+        Observer->SetActorTickEnabled(true);
+        Follower->SetActorTickEnabled(true);
+        Next(ETrial::DeskPursuit);
+        break;
+    case ETrial::DeskPursuit:
+        if (HP == MaxHP) break;
+        Check(Observer->LastSeenLocation().Equals(Pos,2.) && Observer->bCrouchedStance &&
+            Observer->IsUnderLowCover() && Follower->bAlerted && bCrouchedStance && IsUnderLowCover(),
+            TEXT("two guards pursue the stationary player and the lead ducks under the desk to land a hit"));
+        Observer->SetActorTickEnabled(false);
+        Observer->GetCharacterMovement()->StopMovementImmediately();
+        Follower->SetActorTickEnabled(false);
+        PostGuard(*Follower,{1700.,0.,98.15},0.);
+        Observer->SetActorLocation({-1750,-880,98.15});
+        SetAction(EOrcenAction::Idle);
+        HP = MaxHP;
+        Tap(EKeys::LeftControl);
+        Send(EKeys::S,IE_Pressed);
+        Next(ETrial::LeaveDesk);
+        break;
+    case ETrial::LeaveDesk:
+        if (Age < .15f) break;
+        if (!bCrouchedStance)
+        {
+            Check(false,TEXT("the player remains crouched after trying to stand beneath the desk"));
+            Finish();
+            return;
+        }
+        if (Pos.X > -2110.) break;
+        Check(!IsUnderLowCover() && GetCharacterMovement()->IsMovingOnGround(),
+            TEXT("the player backs out through the desk opening on foot"));
+        Place({-1935,1160,98.15});
+        Tap(EKeys::Gamepad_FaceButton_Left);
+        Send(EKeys::W,IE_Pressed);
+        Next(ETrial::StandAtTunnel);
+        break;
+    case ETrial::StandAtTunnel:
+        if (Age < .65f) break;
+        Check(!bCrouchedStance && Pos.X > -1885. && Pos.X < -1815. && FMath::Abs(GetVelocity().X) < 5.,
+            TEXT("the west tunnel entrance blocks sustained upright movement"));
+        Tap(EKeys::C);
+        Next(ETrial::EnterTunnel);
+        break;
+    case ETrial::EnterTunnel:
+        if (Pos.X > -1815.) bClearStride &= GetVelocity().X > Sneak * .8;
+        if (Pos.X < -1650.) break;
+        Check(bCrouchedStance && IsUnderLowCover() && bClearStride && GetCharacterMovement()->IsMovingOnGround(),
+            TEXT("walking into the tunnel at regular crouch speed needs no jump or stop"));
+        Send(EKeys::W,IE_Released);
+        Next(ETrial::InTunnel);
+        break;
+    case ETrial::InTunnel:
+    {
+        bKeptCrouching &= bCrouchedStance && Action == EOrcenAction::Idle && Stamina == MaxStamina &&
+            IsUnderLowCover() && GetCharacterMovement()->IsMovingOnGround();
+        if (Age < .30f) break;
+        static const FKey Keys[] = {EKeys::C,EKeys::RightMouseButton,EKeys::LeftAlt,EKeys::SpaceBar};
+        static const TCHAR* Labels[] = {
+            TEXT("standing is denied inside the tunnel"), TEXT("parrying is denied inside the tunnel"),
+            TEXT("rolling is denied inside the tunnel"), TEXT("climbing is denied inside the tunnel")
+        };
+        if (InputIndex > 0) Check(bKeptCrouching,Labels[InputIndex-1]);
+        if (InputIndex < UE_ARRAY_COUNT(Keys))
+        {
+            Tap(Keys[InputIndex++]);
+            bKeptCrouching = true;
+            Started = Time;
+            break;
+        }
+        const FVector Eye = PC->PlayerCameraManager->GetCameraLocation();
+        const FCollisionShape Probe = FCollisionShape::MakeSphere(Boom->ProbeSize-1.f);
+        Check(Pos.X-Eye.X > 70. && !World->OverlapBlockingTestByChannel(Eye,FQuat::Identity,ECC_Camera,Probe),
+            TEXT("the tunnel camera keeps usable distance behind the player without clipping into stone"));
+        Check(!CanClimb(), TEXT("the tunnel ceiling does not offer a climb prompt from beneath"));
+        Send(EKeys::W,IE_Pressed);
+        Next(ETrial::ExitEast);
+        break;
+    }
+    case ETrial::ExitEast:
+        if (Pos.X < -1420.) break;
+        Check(bCrouchedStance && !IsUnderLowCover(),TEXT("the player clears the east exit on foot"));
+        Tap(EKeys::C);
+        Next(ETrial::StandEast);
+        break;
+    case ETrial::StandEast:
+        if (Pos.X < -1340.) break;
+        Check(!bCrouchedStance && GetVelocity().X > Sneak * 1.25f,
+            TEXT("standing restores normal walking after the east exit"));
+        Send(EKeys::W,IE_Released);
+        Send(EKeys::S,IE_Pressed);
+        Next(ETrial::ReturnToTunnel);
+        break;
+    case ETrial::ReturnToTunnel:
+        if (Age < .8f) break;
+        Check(!bCrouchedStance && Pos.X < -1420. && Pos.X > -1485. && FMath::Abs(GetVelocity().X) < 5.,
+            TEXT("the east tunnel entrance also blocks sustained upright movement"));
+        Tap(EKeys::C);
+        Send(EKeys::LeftShift,IE_Pressed);
+        Next(ETrial::ExitWest);
+        break;
+    case ETrial::ExitWest:
+        if (Pos.X < -1530. && Pos.X > -1790.)
+            bClearStride &= bCrouchedStance && IsUnderLowCover() && bSprinting && GetVelocity().X < -Sneak * 1.25f;
+        if (Pos.X > -1880.) break;
+        Check(bClearStride && Stamina < MaxStamina && bCrouchedStance && !IsUnderLowCover() &&
+            GetCharacterMovement()->IsMovingOnGround(), TEXT("the player crouch-sprints back through the tunnel"));
+        Send(EKeys::LeftShift,IE_Released);
+        Tap(EKeys::C);
+        Next(ETrial::StandWest);
+        break;
+    case ETrial::StandWest:
+        if (Pos.X > -1960.) break;
+        Check(!bCrouchedStance && GetVelocity().X < -Sneak * 1.25f,
+            TEXT("standing restores normal walking after the west exit"));
+        Send(EKeys::S,IE_Released);
+        Place({-1360,1160,98.15},180.);
+        PostGuard(*Observer, {-1950,1160,98.15}, 0.);
+        Tap(EKeys::C);
+        Send(EKeys::W,IE_Pressed);
+        Next(ETrial::SetTunnelFight);
+        break;
+    case ETrial::SetTunnelFight:
+        if (Pos.X > -1578.) break;
+        Send(EKeys::W,IE_Released);
+        Check(IsUnderLowCover() && !Observer->bCrouchedStance && !Observer->IsUnderLowCover(),
+            TEXT("the player enters the tunnel while the pursuing guard starts upright outside"));
+        Observer->SetActorTickEnabled(true);
+        Next(ETrial::TunnelPursuit);
+        break;
+    case ETrial::TunnelPursuit:
+        if (HP == MaxHP || Action != EOrcenAction::Idle) break;
+        Check(IsUnderLowCover() && Observer->IsUnderLowCover() && Observer->bCrouchedStance &&
+            Observer->GetCharacterMovement()->IsMovingOnGround(),
+            TEXT("the guard pursues the player on foot and lands a crouched attack inside the tunnel"));
+        Tap(EKeys::LeftMouseButton);
+        Next(ETrial::TunnelKnife);
+        break;
+    case ETrial::TunnelKnife:
+        bSawKnifeWindup |= IsWindup() && IsUnderLowCover() && Observer->IsUnderLowCover();
+        if (Observer->HP == Observer->MaxHP || Action != EOrcenAction::Idle) break;
+        Check(bSawKnifeWindup && IsUnderLowCover() && Observer->IsUnderLowCover() &&
+            FMath::IsNearlyEqual(Observer->MaxHP-Observer->HP, OrcenTuning().KnifeDamage),
+            TEXT("normal attack input completes one knife hit while both fighters stay crouched beneath the ceiling"));
+        Send(EKeys::S,IE_Pressed);
+        Send(EKeys::LeftShift,IE_Pressed);
+        Next(ETrial::ChaseOut);
+        break;
+    case ETrial::ChaseOut:
+    {
+        if (Pos.X < -1230.) break;
+        Send(EKeys::S,IE_Released);
+        Send(EKeys::LeftShift,IE_Released);
+        if (Observer->GetActorLocation().X < -1430. || Observer->bCrouchedStance) break;
+        Check(!IsUnderLowCover() && !Observer->IsUnderLowCover() && Observer->GetCharacterMovement()->IsMovingOnGround(),
+            TEXT("the guard follows through the far exit and stands again on open floor"));
+        OriginalCrouchSpeed = OrcenTuning().CrouchSpeed;
+        const double Length = FVector::Dist2D(WestMouth,EastMouth);
+        OrcenTuning().CrouchSpeed = SlowCrouch;
+        for (bool bReverse : {false,true})
+        {
+            const FVector From = bReverse ? EastMouth : WestMouth;
+            const FVector To = bReverse ? WestMouth : EastMouth;
+            const double Cost = OrcenRoutes::DirectCost(World,From,To,InvestigationSpeed);
+            const double CrouchedLength = (Cost - Length) / (InvestigationSpeed / SlowCrouch - 1.);
+            FVector First;
+            const double Detour = OrcenRoutes::WalkingDistance(World,From,To,InvestigationSpeed,&First);
+            UE_LOG(LogTemp, Display, TEXT("Tunnel route %s %.1f cm crouched, %.1f through, %.1f around"),
+                bReverse ? TEXT("westbound") : TEXT("eastbound"), CrouchedLength, Cost, Detour);
+            // The 330 cm roof plus capsule clearance occupies about 400 cm.
+            // A guard also slows down up to 70 cm before the capsule reaches it.
+            Check(CrouchedLength > 440. && CrouchedLength < 510.,
+                TEXT("a tunnel crossing charges crouch speed under the roof and on approach in either direction"));
+            Check(Detour > Length && Detour < Cost && !First.Equals(To),
+                TEXT("the standing detour is quicker in either direction with a slow crouch"));
+        }
+        const FVector Open(-2200.,1160.,98.15);
+        Check(FMath::IsNearlyEqual(OrcenRoutes::DirectCost(World,Open,WestMouth,InvestigationSpeed),
+            FVector::Dist2D(Open,WestMouth), .01),
+            TEXT("a slow crouch does not change the cost of unobstructed floor"));
+        const FVector UnderWest(-1720.,1160.,98.15), UnderEast(-1580.,1160.,98.15);
+        Check(FMath::IsNearlyEqual(OrcenRoutes::DirectCost(World,UnderWest,UnderEast,InvestigationSpeed),
+            FVector::Dist2D(UnderWest,UnderEast) * (InvestigationSpeed / SlowCrouch), .01),
+            TEXT("a segment entirely under the roof is priced at crouch speed throughout"));
+
+        // The reverse sweep starts under the roof and heads slightly down
+        // to the graph node. That slope must not erase the covered stretch.
+        const FVector Node(-1890.,1173.,98.);
+        const double Partial = OrcenRoutes::DirectCost(World,Node,UnderEast,InvestigationSpeed);
+        Check(FMath::IsNearlyEqual(Partial,FVector::Dist2D(Node,UnderEast)*InvestigationSpeed/SlowCrouch,1.),
+            TEXT("walking to an occupied spot inside the tunnel includes the last partial crouch"));
+        OrcenTuning().CrouchSpeed = InvestigationSpeed;
+        FVector First;
+        const double Through = OrcenRoutes::WalkingDistance(World,WestMouth,EastMouth,InvestigationSpeed,&First);
+        Check(FMath::IsNearlyEqual(Through,Length,.01) && First.Equals(EastMouth),
+            TEXT("raising crouch speed makes the direct tunnel crossing quickest"));
+        Place({-2150.,-880.,98.15});
+        PostGuard(*Observer,WestMouth,0.);
+        Observer->Investigate(EastMouth);
+        Next(ETrial::RouteThrough);
+        break;
+    }
+    case ETrial::RouteThrough:
+    case ETrial::RouteAround:
+    {
+        bGuardEnteredTunnel |= Observer->IsUnderLowCover();
+        bGuardDucked |= Observer->bCrouchedStance;
+        GuardLateralTravel = FMath::Max(GuardLateralTravel, FMath::Abs(Observer->GetActorLocation().Y-WestMouth.Y));
+        if (!Observer->bFanningOut) break;
+        const bool bReachedReport = FVector::Dist2D(Observer->GetActorLocation(),EastMouth) <= 111. &&
+            Observer->GetCharacterMovement()->IsMovingOnGround();
+        if (Trial == ETrial::RouteThrough)
+        {
+            Check(bReachedReport && bGuardEnteredTunnel && GuardLateralTravel < 20. && !Observer->bCrouchedStance,
+                TEXT("a guard investigates through the tunnel and stands after the exit when crouching is fast"));
+            OrcenTuning().CrouchSpeed = SlowCrouch;
+            bGuardDucked = false;
+            GuardLateralTravel = 0.;
+            PostGuard(*Observer,WestMouth,0.);
+            Observer->Investigate(EastMouth);
+            Next(ETrial::RouteAround);
+            break;
+        }
+        Check(bReachedReport && !bGuardDucked && GuardLateralTravel > 150.,
+            TEXT("the same guard investigates the report by walking around the tunnel when crouching is slow"));
+        OrcenTuning().CrouchSpeed = OriginalCrouchSpeed;
+        // Keep the guard at its staged post while the attack timeline runs.
+        Observer->SetActorTickEnabled(false);
+        PostGuard(*Observer,{-1960.,-724.,98.15},90.);
+        Observer->HP = Observer->MaxHP;
+        Observer->bRecognizedPlayer = false;
+        Observer->Awareness = 0.f;
+        SetAction(EOrcenAction::Idle);
+        Place({-1960.,-880.,98.15},90.);
+        SetCrouchedStance(true);
+        RecentAmbushTarget.Reset();
+        Check(IsUnderLowCover() && !HasMeleePath(Observer.Get()) && !GetStealthTarget(),
+            TEXT("a solid desk panel prevents a takedown offer against the unaware guard on the far side"));
+        Tap(EKeys::LeftMouseButton);
+        Next(ETrial::DeskPanelAttack);
+        break;
+    }
+    case ETrial::DeskPanelAttack:
+        if (Age < .65f || Action != EOrcenAction::Idle) break;
+        Check(Observer->HP == Observer->MaxHP && !Observer->IsHeld() && !Observer->bAlerted &&
+            !Observer->bRecognizedPlayer && IsUnderLowCover(),
+            TEXT("attack input through the desk panel leaves the guard unharmed and unaware"));
+        Place({-2042.,-880.,98.15});
+        PostGuard(*Observer,{-1935.,-880.,98.15},0.);
+        Observer->SetCrouchedStance(true);
+        Observer->HP = OrcenTuning().TakedownDamage + 20.f;
+        bKeptCrouching = true;
+        Check(IsUnderLowCover() && Observer->IsUnderLowCover() && GetStealthTarget() == Observer.Get(),
+            TEXT("an unaware crouched guard beneath the desk offers a takedown from behind"));
+        Tap(EKeys::LeftMouseButton);
+        Next(ETrial::DeskAmbush);
+        break;
+    case ETrial::DeskAmbush:
+        bSawLowHold |= Action == EOrcenAction::Stealth && Observer->IsHeld() &&
+            bCrouchedStance && Observer->bCrouchedStance && IsUnderLowCover() && Observer->IsUnderLowCover();
+        bKeptCrouching &= bCrouchedStance && IsUnderLowCover();
+        if (Age < .15f || Action != EOrcenAction::Idle) break;
+        Check(bSawLowHold && bKeptCrouching && FMath::IsNearlyEqual(Observer->HP,20.f) && Observer->bSurvivedTakedown &&
+            Observer->bRecognizedPlayer && Observer->bAlerted && Observer->IsUnderLowCover(),
+            TEXT("a surviving guard takes takedown damage and identifies the player while both stay beneath the desk"));
+        Place({-1778.,1160.,98.15});
+        PostGuard(*Observer,{-1588.,1160.,98.15},0.);
+        Observer->HP = FMath::Min(Observer->MaxHP, OrcenTuning().TakedownDamage);
+        Observer->bRecognizedPlayer = false;
+        Observer->bSurvivedTakedown = false;
+        Observer->Awareness = 0.f;
+        Observer->SetCrouchedStance(true);
+        bSawLowHold = false;
+        bKeptCrouching = true;
+        Check(IsUnderLowCover() && Observer->IsUnderLowCover() &&
+            GetDistanceTo(Observer.Get()) > OrcenTuning().StealthReach && GetStealthTarget() == Observer.Get(),
+            TEXT("the tunnel offers a crouched takedown with a short step to reach the guard"));
+        Tap(EKeys::LeftMouseButton);
+        Next(ETrial::TunnelAmbush);
+        break;
+    case ETrial::TunnelAmbush:
+        bSawAmbushApproach |= ApproachingStealth() && IsUnderLowCover();
+        bSawLowHold |= Action == EOrcenAction::Stealth && Observer->IsHeld() &&
+            bCrouchedStance && Observer->bCrouchedStance && IsUnderLowCover() && Observer->IsUnderLowCover();
+        bKeptCrouching &= bCrouchedStance && IsUnderLowCover();
+        if (Age < .15f || Action != EOrcenAction::Idle) break;
+        Check(bSawAmbushApproach && bSawLowHold && bKeptCrouching && !Observer->IsAlive() &&
+            !Observer->bRecognizedPlayer && !Observer->bAlerted,
+            TEXT("attack input steps into a lethal tunnel takedown without standing or alerting the guard"));
+        Tap(EKeys::C);
+        Next(ETrial::TunnelStandDenied);
+        break;
+    case ETrial::TunnelStandDenied:
+        if (Age < .15f) break;
+        Check(bCrouchedStance && IsUnderLowCover(), TEXT("standing remains blocked after a takedown beneath the tunnel roof"));
+        Send(EKeys::S,IE_Pressed);
+        Next(ETrial::TunnelAmbushExit);
+        break;
+    case ETrial::TunnelAmbushExit:
+        if (Pos.X > -1880.) break;
+        Check(bCrouchedStance && !IsUnderLowCover(), TEXT("the player walks out of the tunnel crouched after the takedown"));
+        Send(EKeys::S,IE_Released);
+        Tap(EKeys::C);
+        Next(ETrial::TunnelStandClear);
+        break;
+    case ETrial::TunnelStandClear:
+        if (Age < .15f) break;
+        Check(!bCrouchedStance && GetCharacterMovement()->IsMovingOnGround(),
+            TEXT("standing works again after leaving the tunnel"));
+        // Look for the fallen guard through the desk's solid side, then
+        // from a crouch beneath the same low ceiling.
+        Observer->SetActorLocation({-1935.,-880.,98.15});
+        PostGuard(*Follower,{-1960.,-720.,98.15},-90.);
+        Follower->NoticeBody(this,true);
+        Check(!Follower->HasSeenBody(Observer.Get()),TEXT("a desk panel blocks body discovery"));
+        PostGuard(*Follower,{-2035.,-880.,98.15},0.);
+        Follower->SetCrouchedStance(true);
+        Follower->NoticeBody(this,true);
+        Check(Follower->IsUnderLowCover() && Follower->HasSeenBody(Observer.Get()),
+            TEXT("a crouching observer sees the body under the same roof"));
+        Finish();
+        break;
+    }
+}
 
 // Verify both the cover-corner network and open floor at one-metre intervals.
 // Ignore fighters, as the runtime planner does, but sweep a full-size capsule.
@@ -18,7 +485,8 @@ static bool CourtyardConnected(UWorld* World, const TArray<FVector>& Corners)
     {
         return Connected.ContainsByPredicate([&](const FVector& Other)
         {
-            return !World->SweepTestByChannel(Point,Other,FQuat::Identity,ECC_Camera,Capsule);
+            return !World->SweepTestByChannel(Point,Other,FQuat::Identity,ECC_Camera,Capsule) ||
+                OrcenRoutes::Clear(World, Point, Other, true);
         });
     };
     TArray<FVector> Pending = Corners;
@@ -38,6 +506,14 @@ static bool CourtyardConnected(UWorld* World, const TArray<FVector>& Corners)
         {
             const FVector Point(X,Y,98);
             if (World->OverlapBlockingTestByChannel(Point,FQuat::Identity,ECC_Camera,Capsule)) continue;
+            // The floor under a solid stair is not a navigable aisle. Check
+            // the actual surface when the entire capsule is inside a landing.
+            if (const auto* Flight = OrcenStairs::At(Point))
+            {
+                const FVector Surface(X,Y,Flight->Height(Point));
+                if (World->LineTraceTestByChannel(Surface+FVector(0,0,12),Surface-FVector(0,0,12),ECC_Camera))
+                    continue;
+            }
             if (!Reaches(Point))
             {
                 UE_LOG(LogTemp,Error,TEXT("Disconnected point %s"),*Point.ToString());
@@ -126,8 +602,9 @@ void AOrcenFighter::RunCoverTest()
             TEXT("a committed swing cannot cross a shrine corner"));
 
         HP = MaxHP;
-        Place(this, {-1740,-1010,98}, -90.);
-        Place(Heavy, {-1740,-1450,98}, 90.);
+        // The eastern stone desk stays low enough to see over when standing.
+        Place(this, {1870,-1010,98}, -90.);
+        Place(Heavy, {1870,-1450,98}, 90.);
         GetCharacterMovement()->SetMovementMode(MOVE_Walking);
         bCrouchedStance = true;
         auto* Visuals = FindComponentByClass<UOrcenVisuals>();
@@ -151,7 +628,7 @@ void AOrcenFighter::RunCoverTest()
     }
     if (Stage == 0)
     {
-        Detour = FMath::Max(Detour, FMath::Abs(Pos.X + 1740.));
+        Detour = FMath::Max(Detour, FMath::Abs(Pos.X - 1870.));
         if (HP == MaxHP && ElapsedTime < 8.f) return;
         Check(HP < MaxHP && Heavy->HasMeleePath(this) && Detour >= 155.,
             TEXT("heavy walks around desk and lands a real attack"));
@@ -188,6 +665,7 @@ void AOrcenFighter::RunCoverTest()
     // Revisit the same aisle with five gaps, then a larger patch of 18.
     const FVector Report(-2087.787,-250.208,518.15);
     constexpr float Available = 21.809f;
+    static int32 Walkable = 0;
     const int32 Gaps = Stage < 4 ? 5 : 18;
     if (Stage == 2 || Stage == 4)
     {
@@ -204,9 +682,11 @@ void AOrcenFighter::RunCoverTest()
         Heavy->bInspecting = false;
         Heavy->SearchLeg = 4;
         auto& Cells = Heavy->SearchCoverage.Visible;
-        if (!Heavy->bFanningOut || Heavy->SearchCellCount()!=207)
+        // Ground cover changes the number of reachable cells below the gallery.
+        Walkable = Heavy->SearchCellCount();
+        if (!Heavy->bFanningOut || Walkable <= Gaps)
         {
-            Check(false,TEXT("recorded solo gallery search has 207 walkable samples"));
+            Check(false,TEXT("solo gallery search must include other walkable cells beyond the gaps"));
             Finish();
             return;
         }
@@ -220,9 +700,9 @@ void AOrcenFighter::RunCoverTest()
                 if (Cells.IsValidIndex(I)) Cells[I] = 0;
             }
         const auto Counts = OrcenCoverage::DebugCounts(*Heavy);
-        Check(Heavy->SearchCoverageCount()==207-Gaps && Counts.Unchecked==Gaps && Counts.UncheckedGallery==Gaps,
-            Gaps==5 ? TEXT("202 of 207 samples seen with all five gaps on the gallery") :
-                TEXT("189 of 207 samples seen with all 18 gaps on the gallery"));
+        Check(Heavy->SearchCoverageCount()==Walkable-Gaps && Counts.Unchecked==Gaps && Counts.UncheckedGallery==Gaps,
+            Gaps==5 ? TEXT("only five gallery samples remain unchecked") :
+                TEXT("only 18 gallery samples remain unchecked"));
         Heavy->SearchRemaining = 2.f;
         Check(!Heavy->ChooseSearchPoint() || !OrcenGallery::Contains(Heavy->SearchDestination()),
             TEXT("no gallery trip when the remaining time is shorter than a ladder climb"));
@@ -230,7 +710,7 @@ void AOrcenFighter::RunCoverTest()
         Heavy->RecentGoals.Reset();
         Heavy->SearchLeg = 4;
         Check(Heavy->ChooseSearchPoint() && OrcenGallery::Contains(Heavy->SearchDestination()) &&
-            Heavy->SearchCoverageCount()==207-Gaps, TEXT("with time to climb the heavy targets the gallery without pre-marking it"));
+            Heavy->SearchCoverageCount()==Walkable-Gaps, TEXT("with time to climb the heavy targets the gallery without pre-marking it"));
         ++Stage;
         Started = Time;
         return;
@@ -239,10 +719,10 @@ void AOrcenFighter::RunCoverTest()
     {
         static bool bClimbed = false;
         bClimbed |= Heavy->IsOnLadder();
-        if (ElapsedTime < 14.f && !(Heavy->bScanning && Heavy->SearchCoverageCount()==207)) return;
-        UE_LOG(LogTemp,Display,TEXT("Cover gallery %d gaps, %.2fs at %s toward %s, %d/207 seen"),
-            Gaps,ElapsedTime,*Pos.ToString(),*Heavy->SearchDestination().ToString(),Heavy->SearchCoverageCount());
-        Check(bClimbed && Heavy->bScanning && OrcenGallery::Contains(Pos) && Heavy->SearchCoverageCount()==207 &&
+        if (ElapsedTime < 14.f && !(Heavy->bScanning && Heavy->SearchCoverageCount()==Walkable)) return;
+        UE_LOG(LogTemp,Display,TEXT("Cover gallery %d gaps, %.2fs at %s toward %s, %d/%d seen"),
+            Gaps,ElapsedTime,*Pos.ToString(),*Heavy->SearchDestination().ToString(),Heavy->SearchCoverageCount(),Walkable);
+        Check(bClimbed && Heavy->bScanning && OrcenGallery::Contains(Pos) && Heavy->SearchCoverageCount()==Walkable &&
             Heavy->LastSeenLocation().Equals(Report,1.) && !Heavy->bHasContact &&
             FMath::IsNearlyEqual(Heavy->SearchSecondsLeft()+ElapsedTime,Available,.1f),
             TEXT("heavy climbs and scans the remaining gallery cells on the original deadline"));

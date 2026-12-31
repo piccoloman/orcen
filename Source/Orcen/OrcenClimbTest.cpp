@@ -2,6 +2,7 @@
 
 #if !UE_BUILD_SHIPPING
 #include "OrcenRecorder.h"
+#include "OrcenArena.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -277,7 +278,7 @@ void AOrcenFighter::RunClimbTest()
     Started=Time;
     HP=MaxHP;
     SetAction(EOrcenAction::Idle);
-    PlacePlayer({1400,500,223.15},-90.);
+    PlacePlayer({1400,500,98.15+OrcenCover::ObstacleHeight},-90.);
     Sentry->LeaveSearch();
     Sentry->SetAction(EOrcenAction::Idle);
     Sentry->ConsumeMovementInputVector();

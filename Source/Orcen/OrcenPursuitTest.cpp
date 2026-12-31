@@ -114,12 +114,15 @@ void AOrcenFighter::RunSprintTest()
     const float End = Id == 4 ? Windup+.95f : Id == 2 ? 2*Windup+.25f : Windup+.15f;
     if (Age < End && HP == MaxHP) return;
     const bool bEscape = T.Run == Sprint || T.Run == Accelerate || T.Run == Cast;
+    const FOrcenTuning& Tuning = OrcenTuning();
+    const double ExhaustedSpeed = Tuning.WalkSpeed * (1. - .01 * Tuning.ExhaustedSlowdownPercent);
+    const bool bWalkedAtExpectedSpeed = T.Run == Spent ? FMath::IsNearlyEqual(Peak, ExhaustedSpeed, 2.) : Peak > 430.;
     const bool bOk = !bProtected && (bEscape ?
         HP == MaxHP && bRan && Stamina < MaxStamina && Peak > 690. &&
             (T.Run != Accelerate || bWalked) && (Id != 2 || bFollowed) &&
             (Id == 4 ? bFired : Attacker->Action == EOrcenAction::Recovery) :
-        HP == MaxHP - OrcenTuning().Enemies[Id-1].Damage &&
-            (T.Run == Late ? bRan : !bRan && Peak > 430.));
+        HP == MaxHP - Tuning.Enemies[Id-1].Damage &&
+            (T.Run == Late ? bRan : !bRan && bWalkedAtExpectedSpeed));
     UE_LOG(LogTemp,Display,TEXT("ORCEN_SPRINT_TEST %s guard %d %s, HP %.0f, peak %.0f, strike gap %.1f cm, displacement %.1f cm"),
         bOk ? TEXT("ok") : TEXT("FAIL"),Id,T.Label,HP,Peak,Tell,FVector::Dist2D(Origin,GetActorLocation()));
     if (!bOk) ++Failures;

@@ -44,10 +44,100 @@ void AOrcenFighter::RunGalleryTest()
     };
     if (Frame == 8)
     {
+        // 21:20:45, 19.13–19.53 s. Acolyte II on the south gallery
+        // glimpsed the moving player's crown across two solid rail spans.
+        if (auto* Patrol = G[5])
+        {
+            const FTransform Saved = Patrol->GetActorTransform();
+            const FVector South(-880.603,-1495.,518.15);
+            const FVector West(-2043.224,-953.377,518.15);
+            const FRotator Look(0.,155.02,0.);
+            Patrol->SetActorLocationAndRotation(South,Look);
+            GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+            GetCharacterMovement()->StopMovementImmediately();
+            SetActorLocationAndRotation(West,FRotator(0.,-36.81,0.));
+            Settle(true);
+            auto Hidden = [&](FVector At, FVector Velocity, double FacingYaw, float Dt)
+            {
+                SetActorLocationAndRotation(At,FRotator(0.,FacingYaw,0.));
+                GetCharacterMovement()->Velocity = Velocity;
+                Visuals->TickComponent(Dt,LEVELTICK_All,nullptr);
+                Patrol->SetActorRotation(Look);
+                const bool bClear = Patrol->HasSight(this);
+                Patrol->UpdateEnemy(Dt,this);
+                return !bClear && Patrol->Awareness==0.f && !Patrol->bHasContact && !Patrol->bRecognizedPlayer;
+            };
+            bool bCovered = Hidden({-2067.762,-935.010,518.15},{54.303,-40.646,0.},-47.68,.10f);
+            bCovered &= Hidden({-2056.815,-943.204,518.15},{129.914,-97.241,0.},-36.81,.101f);
+            bCovered &= Hidden(West,{137.583,-102.981,0.},-36.81,.100f);
+            bCovered &= Hidden({-2043.003,-969.364,518.15},{0.,-171.568,0.},-36.81,.100f);
+            bCovered &= Hidden({-2043.003,-983.697,518.15},{0.,-56.366,0.},-36.81,.102f);
+            Check(bCovered,TEXT("recorded crouched approach along the west rail gives no glimpse across the courtyard"));
+            for (bool Fast : {false,true})
+            {
+                bSprinting = Fast;
+                const double Speed = Fast ? OrcenTuning().CrouchSprintSpeed : OrcenTuning().CrouchSpeed;
+                const float Dt = GetWorld()->GetDeltaSeconds();
+                bool bConcealed = true;
+                for (double Y=-800.; Y>-1300.; Y-=Speed*Dt)
+                    bConcealed &= Hidden({-2043.01,Y,518.15},{0.,-Speed,0.},-90.,Dt);
+                Check(bConcealed, Fast ? TEXT("crouched sprint stays hidden along five metres of solid rail") :
+                    TEXT("crouched walk stays hidden along five metres of solid rail"));
+            }
+            bSprinting = false;
+            GetCharacterMovement()->StopMovementImmediately();
+            SetActorLocation(West);
+            Settle(true);
+            Patrol->SetActorLocation({-2070.,-550.,518.15});
+            Check(Patrol->HasSight(this),TEXT("same walkway without an intervening rail exposes the crouched player"));
+            Patrol->SetActorLocationAndRotation(South,Look);
+            Settle(false);
+            Patrol->UpdateEnemy(.2f,this);
+            Check(Patrol->HasSight(this) && Patrol->Awareness>0.f,
+                TEXT("standing up at the recorded spot exposes the player across the courtyard"));
+            Patrol->SetActorTransform(Saved);
+            Patrol->ConsumeMovementInputVector();
+            Patrol->Awareness = 0.f;
+        }
+        // 22:31:08 and 22:31:22 overlap as the acolyte sees movement
+        // across the tomb, then identifies the player near its corner.
+        if (auto* Guard = G[2])
+        {
+            const FTransform Saved = Guard->GetActorTransform();
+            Guard->SetActorLocationAndRotation({-339.9,-933.7,98.15},FRotator(0.,163.8,0.));
+            SetActorLocationAndRotation({-1619.,-562.,98.15},FRotator(0.,58.5,0.));
+            Settle(true);
+            Check(!Guard->HasSight(this),TEXT("the recorded pause at the tomb stays concealed"));
+            Settle(false);
+            Check(Guard->HasSight(this),TEXT("standing exposes a head over the same tomb"));
+            for (bool Fast : {false,true})
+            {
+                bSprinting = Fast;
+                const double Speed = Fast ? OrcenTuning().CrouchSprintSpeed : OrcenTuning().CrouchSpeed;
+                const float Dt = GetWorld()->GetDeltaSeconds();
+                Settle(true);
+                bool bHidden = true;
+                for (int32 FrameIndex=0; FrameIndex<100; ++FrameIndex)
+                {
+                    const double Phase = FrameIndex*Speed*Dt/20.;
+                    const double Y = -526. + 20.*FMath::Sin(Phase);
+                    SetActorLocationAndRotation({-1619.,Y,98.15},FRotator(0.,-31.55,0.));
+                    GetCharacterMovement()->Velocity = FVector(0.,Speed*FMath::Cos(Phase),0.);
+                    Visuals->TickComponent(Dt,LEVELTICK_All,nullptr);
+                    bHidden &= !Guard->HasSight(this);
+                }
+                Check(bHidden,Fast ? TEXT("crouch sprint stays below the tomb cap") :
+                    TEXT("crouch walking stays below the tomb cap"));
+            }
+            bSprinting = false;
+            GetCharacterMovement()->StopMovementImmediately();
+            Settle(false);
+            Guard->SetActorTransform(Saved);
+        }
         // Capture 16:11:31. Trace the same ground observer and gallery
         // positions at several heights independently of the AI policy.
         const auto Query=OrcenCoverage::SightQuery(GetWorld());
-        auto RayCheck=[&](double Time,FVector Ground,FVector Standing,int32 Expected)
+        auto RayCheck=[&](double Time,FVector Ground,FVector Standing)
         {
             const FVector Eye=Ground+FVector(0.,0.,50.);
             auto Trace=[&](int32 Height,FHitResult& Hit)
@@ -58,21 +148,25 @@ void AOrcenFighter::RunGalleryTest()
             FHitResult Torso,Head,Probe;
             const bool Covered=Trace(0,Torso) && Trace(58,Head);
             int32 First=0;
-            while (First<=96 && Trace(First,Probe)) ++First;
+            while (First<=120 && Trace(First,Probe)) ++First;
             UE_LOG(LogTemp,Display,TEXT("Gallery sight %.2f s: crouch hit %s standing +58 hit %s first clear +%d cm"),
                 Time,*Torso.ImpactPoint.ToString(),*Head.ImpactPoint.ToString(),First);
-            Check(Covered && FMath::Abs(Head.ImpactPoint.Y+InnerY)<.5 && FMath::Abs(First-Expected)<=1 &&
-                !Trace(78,Probe) && !Trace(81,Probe),TEXT("gallery coping hides the low samples and leaves the upper silhouette clear"));
+            const double Fraction=(-InnerY-Eye.Y)/(Standing.Y-Eye.Y);
+            const double Expected=Eye.Z+(DeckZ+RailHeight-Eye.Z)/Fraction-Standing.Z;
+            Check(Covered && FMath::Abs(Head.ImpactPoint.Y+InnerY)<.5 && FMath::Abs(First-Expected)<=1.1 &&
+                Trace(78,Probe),TEXT("a steep ground angle hides even the crown behind the solid coping"));
         };
-        RayCheck(39.66,{168.606,-990.855,98.15},{-777.649,-1493.001,518.15},73);
-        RayCheck(42.80,{-148.978,-955.171,98.15},{-960.061,-1493.001,518.15},69);
-        RayCheck(46.45,{-519.198,-913.573,98.15},{-960.061,-1493.001,518.15},65);
-        RayCheck(46.52,{-526.478,-912.755,98.15},{-960.061,-1493.001,518.15},64);
+        RayCheck(39.66,{168.606,-990.855,98.15},{-777.649,-1493.001,518.15});
+        RayCheck(42.80,{-148.978,-955.171,98.15},{-960.061,-1493.001,518.15});
+        RayCheck(46.45,{-519.198,-913.573,98.15},{-960.061,-1493.001,518.15});
+        RayCheck(46.52,{-526.478,-912.755,98.15},{-960.061,-1493.001,518.15});
         if (G[2] && G[1] && G[4])
         {
             auto* Watcher=G[2];
-            const FVector Ground(-526.478,-912.755,98.15), Balcony(-960.061,-1493.001,518.15);
-            const FRotator Facing(0.,173.59,0.);
+            // West gallery, well clear of the ladder slot. The head is
+            // visible above the coping but a whole bolt cannot clear it.
+            const FVector Ground(-750.,80.,98.15), Balcony(-2043.01,80.,518.15);
+            const FRotator Facing(0.,180.,0.);
             SetActorLocation(Balcony);
             // At 120 Hz the staged actor can still be falling from spawn
             // on frame eight. The recorded player was standing still.
@@ -91,7 +185,7 @@ void AOrcenFighter::RunGalleryTest()
             Check(Watcher->Awareness==0.f && !Watcher->bHasContact,TEXT("ducking behind the rail cancels the glimpse"));
             Settle(false);
             Watcher->UpdateEnemy(.6f,this);
-            SetActorLocation(Balcony-FVector(0,120.,0));
+            SetActorLocation(Balcony-FVector(120.,0,0));
             Watcher->UpdateEnemy(.05f,this);
             Check(Watcher->Awareness==0.f && !Watcher->bHasContact,TEXT("stepping away from the rail puts the entire head behind stone"));
             SetActorLocation(Balcony);
@@ -113,11 +207,12 @@ void AOrcenFighter::RunGalleryTest()
             Watcher->UpdateEnemy(.01f,this);
             Check(Watcher->bHasContact,TEXT("a known standing player can be recognized again immediately"));
             Watcher->EndSearch();
+            Watcher->SetActorLocation({-526.478,-912.755,98.15});
             auto* Caster=G[4];
             Caster->SetActorLocationAndRotation(Ground,Facing);
             Caster->UpdateEnemy(1.51f,this);
             Check(Caster->bHasContact && !Caster->IsWindup() && !Caster->HasSight(this),
-                TEXT("a glimpse through the parapet gap cannot grant a shot"));
+                TEXT("a glimpse over the solid rail cannot grant a shot without clearance for a whole bolt"));
             Caster->EndSearch();
 
             SetActorLocation({-1860.,0.,98.15});
@@ -212,7 +307,7 @@ void AOrcenFighter::RunGalleryTest()
 
             // 22:40:52, encounter two. The caster used to walk out of sight
             // trying to close to flat-ground range, then climb into the knife.
-            const FVector WestGate(-711.581,-121.723,98.15), Landing(-2108.952,-428.834,518.15);
+            const FVector WestGate(-711.581,-121.723,98.15), Landing(-2108.952,LadderY,518.15);
             auto CastUp=[&](FVector From, bool bDuck)
             {
                 Caster->SetActorLocationAndRotation(From,(GetActorLocation()-From).GetSafeNormal2D().Rotation());
@@ -234,12 +329,13 @@ void AOrcenFighter::RunGalleryTest()
                 Caster->EndSearch();
                 return bHeldGround && bUpward && Caster->BoltTime<=0.f;
             };
+            SetActorLocation({-2200.,LadderY,518.15});
+            Check(CastUp({-1475.,LadderY,98.15},true) && bCrouchedStance && HP==MaxHP,
+                TEXT("ducking during the final tell evades the committed high shot through the west opening"));
             SetActorLocation(Landing);
-            Check(CastUp(WestGate,true) && bCrouchedStance && HP==MaxHP,
-                TEXT("ducking during the final tell evades the committed high shot over the west rail"));
             Settle(false);
             Check(CastUp(WestGate,false) && HP==MaxHP-OrcenTuning().Enemies[3].Damage,
-                TEXT("caster holds the clear 14 m angle and hits the standing player over the west rail"));
+                TEXT("caster holds the clear 14 m angle and hits the standing player through the west opening"));
 
             SetAction(EOrcenAction::Idle);
             HP=MaxHP;
@@ -604,19 +700,24 @@ void AOrcenFighter::RunGalleryTest()
                 TEXT("sentry recognizes the player before they take the ladder"));
             return;
         }
-        Guard->SetActorLocationAndRotation(bUp ? Low : High, FRotator(0, (bUp ? 90. : -90.)*Side,0));
+        // From below, a standing head clears the gallery parapet. From above,
+        // look down the flight toward the aisle just beyond its open foot.
+        const FVector Overlook((StairEnd+45.)*Side,(StairY+30.)*Side,DeckZ+GalleryStandOffset);
+        const FVector Aisle((StairStart-185.)*Side,(InnerY-20.)*Side,GalleryStandOffset);
+        const FRotator Facing=bUp ? FRotator(0.,90.*Side,0.) : (Aisle-Overlook).GetSafeNormal2D().Rotation();
+        Guard->SetActorLocationAndRotation(bUp ? Low : Overlook,Facing);
         Guard->InitializeEnemy(1,FVector::ZeroVector);
-        SetActorLocation(bUp ? High : Low);
+        SetActorLocation(bUp ? High : Aisle);
         if (Stage == 5)
         {
             const FVector From(2160.,950.,DeckZ+98.15);
             Guard->SetActorLocationAndRotation(From,(Report-From).Rotation());
-            GetCharacterMovement()->DisableMovement();
             SetActorLocation(Report);
             OrcenTuning().SearchTime = 8.f;
-            Guard->UpdateEnemy(.55f,this);
+            Guard->UpdateEnemy(1.55f,this);
             Check(Guard->bHasContact && !OrcenRoutes::Clear(GetWorld(), From, Report),
                 TEXT("sees across the balcony corner but cannot walk through open air"));
+            GetCharacterMovement()->DisableMovement();
             SetActorLocation(FVector(4100,0,98));
             return;
         }
@@ -633,7 +734,8 @@ void AOrcenFighter::RunGalleryTest()
         Settle(true);
         if (bUp) Check(!Guard->HasSight(this),TEXT("crouching behind the parapet conceals the player"));
         Settle(false);
-        Check(Guard->HasSight(this), TEXT("standing actor visible across an unobstructed parapet"));
+        Guard->UpdateEnemy(.10f,this);
+        Check(Guard->Awareness>0.f, TEXT("a standing actor is visible from the opposing level"));
         return;
     }
     const FVector Position = Guard->GetActorLocation();

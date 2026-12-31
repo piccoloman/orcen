@@ -30,7 +30,7 @@ void AOrcenFighter::RunCameraTest()
         }
         else UE_LOG(LogTemp, Display, TEXT("ORCEN_CAMERA_TEST ok %s (%.3f)"), Label, VisiblePitch);
     };
-    auto CheckStop = [&](double Expected)
+    auto CheckStop = [&](double Expected, const TCHAR* Clearance=TEXT("full spring arm and floor clearance at west gate"))
     {
         const FVector Eye = PC->PlayerCameraManager->GetCameraLocation();
         const double Arm = FVector::DotProduct(GetActorLocation() + Boom->TargetOffset - Eye,
@@ -40,7 +40,7 @@ void AOrcenFighter::RunCameraTest()
         Expect(FMath::Abs(Pitch - Expected) < .02 && FMath::Abs(VisiblePitch - Expected) < .02,
             TEXT("controller and visible pitch hold at requested stop"));
         Expect(Eye.Z > Boom->ProbeSize && !Boom->IsCollisionFixApplied() && FMath::Abs(Arm - 350.) < .5,
-            TEXT("full spring arm and floor clearance at west gate"));
+            Clearance);
     };
     auto Send = [PC](FKey Key, float Value, EInputEvent Event = IE_Axis)
     {
@@ -151,6 +151,16 @@ void AOrcenFighter::RunCameraTest()
     case 348:
         Expect(FMath::Abs(FRotator::NormalizeAxis(PC->PlayerCameraManager->GetCameraRotation().Yaw-FreeYaw))<.05 &&
             FMath::Abs(VisiblePitch-15.)<.05,TEXT("releasing the stick holds framing without camera recentering"));
+        // Back against the west gallery parapet, looking down the walkway's width.
+        SetActorLocationAndRotation({-2043.1,-953.,518.15},FRotator(0.,180.,0.));
+        PC->SetControlRotation(FRotator(-13.,180.,0.));
+        break;
+    case 363:
+        CheckStop(-13.,TEXT("default camera clears the gallery rail behind the player"));
+        PC->SetControlRotation(FRotator(0.,180.,0.));
+        break;
+    case 378:
+        CheckStop(0.,TEXT("level camera clears the gallery rail behind the player"));
         UE_LOG(LogTemp, Display, TEXT("ORCEN_CAMERA_TEST %s (%d failures)"), Failures ? TEXT("FAILED") : TEXT("PASS"), Failures);
         FPlatformMisc::RequestExitWithStatus(false, Failures ? 1 : 0);
         return;

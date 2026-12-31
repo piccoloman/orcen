@@ -6,6 +6,7 @@
 #include "OrcenVisuals.h"
 #include "Components/SkeletalMeshComponent.h"
 
+#include "Algo/AllOf.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -14,6 +15,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/OverlapResult.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -122,7 +124,17 @@ void AOrcenFighter::BeginPlay()
 
 void AOrcenFighter::InitializeEnemy(int32 EnemyKind, FVector PatrolOffset)
 {
-    Kind = FMath::Clamp(EnemyKind, 1, 5);
+    switch (EnemyKind)
+    {
+    case 6: Bystander = EOrcenBystander::Criminal; break;
+    case 7: Bystander = EOrcenBystander::Witness; break;
+    case 8: Bystander = EOrcenBystander::Collaborator; break;
+    default: Bystander = EOrcenBystander::None; break;
+    }
+    Kind = IsBystander() ? 1 : FMath::Clamp(EnemyKind, 1, 5);
+    BystanderState = {};
+    BystanderReportTime = -1.;
+    bBystanderReportDelivered = false;
     if (auto* Game = GetWorld()->GetAuthGameMode<AOrcenGameMode>()) Game->RegisterEnemy(*this);
     Awareness = 0.f;
     bRecognizedPlayer = false;
@@ -184,15 +196,42 @@ void AOrcenFighter::Landed(const FHitResult& Hit)
         OrcenRecorder::Event(TEXT("land"),*this,nullptr,-GetVelocity().Z);
 }
 
+float AOrcenFighter::GuardFacingRate() const
+{
+    // Free pursuit can turn faster. Casting, swinging and recoiling
+    // retain their original tracking limits even with sight of the player.
+    return Action == EOrcenAction::Idle && (bAlerted || bHasContact)
+        ? OrcenTuning().CombatTurnRate : OrcenCombat::GuardTurnRate;
+}
+
 void AOrcenFighter::Face(FVector Direction, float Dt)
 {
     if (Direction.IsNearlyZero()) return;
     const FRotator Goal(0, Direction.Rotation().Yaw, 0);
-    SetActorRotation(Dt > 0.f ? FMath::RInterpConstantTo(GetActorRotation(), Goal, Dt, Kind ? OrcenCombat::GuardTurnRate : 850.f) : Goal);
+    SetActorRotation(Dt > 0.f ? FMath::RInterpConstantTo(GetActorRotation(), Goal, Dt, Kind ? GuardFacingRate() : 850.f) : Goal);
 }
 
 namespace OrcenCombat
 {
+    // Point just below the crown of the upright movement clips. Walking
+    // lowers the head, and the sprint pose leans further into the stride.
+    double StandingCrown(const AOrcenFighter& Player)
+    {
+        const double Speed = Player.GetVelocity().Size2D();
+        const double Walk = FMath::Lerp(78.,71.,FMath::Clamp(Speed/100.,0.,1.));
+        return Player.bSprinting ? 63. : FMath::Lerp(Walk,67.,FMath::Clamp((Speed-240.)/165.,0.,1.));
+    }
+
+    double EyeHeight(const AOrcenFighter& Fighter)
+    {
+        return Fighter.bCrouchedStance && !Fighter.IsClimbing() ? OrcenCover::CrouchedEyeOffset : 50.;
+    }
+
+    double CastingHeight(const AOrcenFighter& Fighter)
+    {
+        return Fighter.bCrouchedStance ? 0. : 50.;
+    }
+
     // Sample the same blended pose for sight, aim and impacts. The player
     // leans forward and rises while moving, even at full crouch.
     struct FLowPose
@@ -202,7 +241,7 @@ namespace OrcenCombat
 
         bool Read(const AOrcenFighter& Fighter)
         {
-            if (Fighter.Kind || Fighter.IsClimbing() || Fighter.Action == EOrcenAction::Roll) return false;
+            if (Fighter.IsClimbing() || Fighter.Action == EOrcenAction::Roll) return false;
             const auto* Visuals = Fighter.FindComponentByClass<UOrcenVisuals>();
             return Visuals && Visuals->LowPose(Chest,Head);
         }
@@ -237,7 +276,7 @@ bool AOrcenFighter::HasSight(const AOrcenFighter* Other, bool bWitness, bool* He
     FCollisionQueryParams Params(SCENE_QUERY_STAT(OrcenVision), false, this);
     // The large movement capsules should not conceal a player from other guards.
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It) Params.AddIgnoredActor(*It);
-    FVector Eye = GetActorLocation() + FVector(0,0,50);
+    FVector Eye = GetActorLocation() + FVector(0,0,OrcenCombat::EyeHeight(*this));
     if (bLookDown)
     {
         // A direct ray to the lowest rungs cuts into the deck. Check both
@@ -266,8 +305,16 @@ bool AOrcenFighter::HasSight(const AOrcenFighter* Other, bool bWitness, bool* He
         const double Pull = FMath::SmoothStep(.68f, .84f, Other->LadderProgress());
         Sample = FMath::Lerp(OrcenGallery::LadderHeadHeight, Sample, Pull);
     }
-    return !GetWorld()->LineTraceTestByChannel(Eye, Other->GetActorLocation() + FVector(0, 0, Sample),
-        ECC_Visibility, Params);
+    const FVector Target = Other->GetActorLocation();
+    if (!GetWorld()->LineTraceTestByChannel(Eye,Target+FVector(0,0,Sample),ECC_Visibility,Params)) return true;
+    // Cover high enough for a moving crouch may hide a standing torso
+    // while leaving the head visible. Keep the steep gallery angles separate.
+    if (!Kind || Other->Kind || Other->Action!=EOrcenAction::Idle || !Other->GetCharacterMovement()->IsMovingOnGround() ||
+        FMath::Abs(Target.Z - GetActorLocation().Z) > 180.) return false;
+    const FVector Crown = Target+FVector(0,0,OrcenCombat::StandingCrown(*Other));
+    if (GetWorld()->LineTraceTestByChannel(Eye,Crown,ECC_Visibility,Params)) return false;
+    if (HeadOnly) *HeadOnly = true;
+    return true;
 }
 
 void AOrcenFighter::BeginRollSprint()
@@ -289,8 +336,70 @@ void AOrcenFighter::ReleaseRollSprint()
 void AOrcenFighter::ToggleCrouch()
 {
     if (!IsOnLadder() && (Action != EOrcenAction::Idle || IsAirborne())) return;
-    bCrouchedStance = !bCrouchedStance;
-    if (bCrouchedStance) SilenceLadder();
+    SetCrouchedStance(!bCrouchedStance);
+}
+
+bool AOrcenFighter::IsUnderLowCover() const
+{
+    if (!bCrouchedStance || !IsAlive() || !GetCharacterMovement()->IsMovingOnGround()) return false;
+    return GetWorld()->OverlapAnyTestByObjectType(GetActorLocation(), GetActorQuat(),
+        FCollisionObjectQueryParams(OrcenCover::LowRoof), GetCapsuleComponent()->GetCollisionShape(),
+        FCollisionQueryParams(SCENE_QUERY_STAT(OrcenStandClearance), false, this));
+}
+
+void AOrcenFighter::SetCrouchedStance(bool bCrouched)
+{
+    if (!bCrouched && IsUnderLowCover()) return;
+    if (bCrouched && !bCrouchedStance) SilenceLadder();
+    bCrouchedStance = bCrouched;
+    UpdateLowCoverCollision();
+}
+
+void AOrcenFighter::UpdateLowCoverCollision()
+{
+    auto* Capsule = GetCapsuleComponent();
+    const auto* Move = GetCharacterMovement();
+    ECollisionResponse Response = ECR_Block;
+    if (GetWorld() && bCrouchedStance && IsAlive() && Move->IsMovingOnGround() &&
+        (Action == EOrcenAction::Idle || Action == EOrcenAction::Stagger || Action == EOrcenAction::Windup ||
+         Action == EOrcenAction::Strike || Action == EOrcenAction::Recovery || IsLowTakedown()))
+    {
+        // The root capsule stays at standing height so ground contact, the
+        // animation origin and pawn collisions retain their existing offsets.
+        const FVector Pos = GetActorLocation();
+        const double HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+        const double Feet = Pos.Z - HalfHeight;
+        // Look far enough ahead to include the next movement update, and low
+        // enough to keep these same roof surfaces solid when approached from above.
+        const double CrouchSpeed = FMath::Max3(double(OrcenTuning().CrouchSpeed),
+            double(OrcenTuning().CrouchSprintSpeed), Move->Velocity.Size2D());
+        const double Speed = IsLowTakedown() ? FMath::Max(CrouchSpeed, 330.) : CrouchSpeed;
+        const double Reach = Capsule->GetScaledCapsuleRadius() + Speed * Move->MaxSimulationTimeStep *
+            Move->MaxSimulationIterations;
+        const double Bottom = Feet - Move->MaxStepHeight;
+        const double Top = Pos.Z + HalfHeight + Move->MaxStepHeight;
+        const FVector Probe(Pos.X, Pos.Y, (Bottom + Top) * .5);
+        TArray<FOverlapResult> Nearby;
+        GetWorld()->OverlapMultiByObjectType(Nearby, Probe, FQuat::Identity,
+            FCollisionObjectQueryParams(OrcenCover::LowRoof),
+            FCollisionShape::MakeBox(FVector(Reach, Reach, (Top - Bottom) * .5)),
+            FCollisionQueryParams(SCENE_QUERY_STAT(OrcenCrouchClearance), false, this));
+
+        const double Crown = Feet + OrcenCover::CrouchedClearance * Capsule->GetShapeScale();
+        if (!Nearby.IsEmpty() && Algo::AllOf(Nearby, [Crown](const FOverlapResult& Hit)
+        {
+            const auto* Roof = Hit.GetComponent();
+            return Roof && Roof->Bounds.Origin.Z - Roof->Bounds.BoxExtent.Z >= Crown;
+        })) Response = ECR_Ignore;
+    }
+    if (Capsule->GetCollisionResponseToChannel(OrcenCover::LowRoof) != Response)
+        Capsule->SetCollisionResponseToChannel(OrcenCover::LowRoof, Response);
+}
+
+void AOrcenFighter::OnMovementModeChanged(EMovementMode PreviousMode, uint8 PreviousCustomMode)
+{
+    Super::OnMovementModeChanged(PreviousMode, PreviousCustomMode);
+    UpdateLowCoverCollision();
 }
 
 FVector2D AOrcenFighter::MovementAxes(APlayerController* PC)
@@ -406,7 +515,22 @@ void AOrcenFighter::MoveAndLook(float Dt)
     const float Pullback = FMath::Min(245.f,.85f*Span);
     LadderCameraLift = FMath::FInterpTo(LadderCameraLift,Lift,Dt,8.f);
     LadderCameraPullback = FMath::FInterpTo(LadderCameraPullback,Pullback,Dt,8.f);
-    Boom->TargetOffset.Z = 48. + LadderCameraLift;
+    // Clear the coping with the entire spring arm probe at level pitch.
+    // Blend by altitude so walking past a gap never changes the framing.
+    constexpr double BaseOffset = 48.;
+    const double ExtraHeight = FMath::Max(0., OrcenGallery::RailHeight + Boom->ProbeSize + 2.
+        - OrcenGallery::GalleryStandOffset - BaseOffset);
+    const double DeckBlend = FMath::SmoothStep(OrcenGallery::DeckZ - OrcenGallery::RailHeight,
+        OrcenGallery::DeckZ, GetActorLocation().Z - OrcenGallery::GalleryStandOffset);
+    // Lower the shoulder before the camera probe reaches a low ceiling.
+    // Keep the spring arm's collision active around the walls and supports.
+    const bool bNearRoof = bCrouchedStance && !IsClimbing() && !IsAirborne() &&
+        GetWorld()->OverlapAnyTestByObjectType(GetActorLocation(), FQuat::Identity,
+            FCollisionObjectQueryParams(OrcenCover::LowRoof), FCollisionShape::MakeSphere(145.f));
+    LowCoverBlend = FMath::FInterpConstantTo(LowCoverBlend, bNearRoof ? 1.f : 0.f, Dt, 6.f);
+    if (bNearRoof && IsUnderLowCover()) LowCoverBlend = 1.f;
+    Boom->TargetOffset.Z = FMath::Lerp(BaseOffset + DeckBlend * ExtraHeight + LadderCameraLift,
+        4., double(LowCoverBlend));
     if (ClimbPath.Mode != EOrcenTraversal::Vault) Boom->TargetArmLength = T.CameraDistance + LadderCameraPullback;
     else if (IsClimbing())
     {
@@ -500,9 +624,13 @@ void AOrcenFighter::MoveAndLook(float Dt)
     if (RollSprintStart >= 0. && !bHeld && bMoving) TapDirection = MoveDirection;
     UpdateSprint(Dt, bCanRun && bInMotion && (bHeld || PC->IsInputKeyDown(EKeys::LeftShift)));
     if (Action != EOrcenAction::Idle || (IsAirborne() && ClimbPath.Mode == EOrcenTraversal::Vault)) return;
-    GetCharacterMovement()->MaxWalkSpeed = bCrouchedStance
+    auto* Movement = GetCharacterMovement();
+    const float Speed = bCrouchedStance
         ? (bSprinting ? T.CrouchSprintSpeed : T.CrouchSpeed)
         : (bSprinting ? T.SprintSpeed : T.WalkSpeed);
+    Movement->MaxWalkSpeed = bExhausted && Movement->IsMovingOnGround()
+        ? Speed * (1.f - .01f * T.ExhaustedSlowdownPercent)
+        : Speed;
     if (!bMoving) return;
     AddMovementInput(MoveDirection);
     Face(MoveDirection, Dt);
@@ -511,6 +639,7 @@ void AOrcenFighter::MoveAndLook(float Dt)
 void AOrcenFighter::Tick(float Dt)
 {
     Super::Tick(Dt);
+    UpdateLowCoverCollision();
 #if !UE_BUILD_SHIPPING
     static const bool bRunTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenCombatTest"));
     if (bRunTest && !Kind && IsPlayerControlled()) RunCombatTest();
@@ -518,6 +647,10 @@ void AOrcenFighter::Tick(float Dt)
     if (bRunSearchTest && !Kind && IsPlayerControlled()) RunSearchTest();
     static const bool bRunCoverTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenCoverTest"));
     if (bRunCoverTest && !Kind && IsPlayerControlled()) RunCoverTest();
+    static const bool bRunStairTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenStairTest"));
+    if (bRunStairTest && !Kind && IsPlayerControlled()) RunStairTest();
+    static const bool bRunLowCoverTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenLowCoverTest"));
+    if (bRunLowCoverTest && !Kind && IsPlayerControlled()) RunLowCoverTest();
     static const bool bRunCrowdTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenCrowdTest"));
     if (bRunCrowdTest && !Kind && IsPlayerControlled()) RunCrowdTest();
     static const bool bRunSprintTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenSprintTest"));
@@ -556,6 +689,8 @@ void AOrcenFighter::Tick(float Dt)
     if (bRunPartyTest && !Kind && IsPlayerControlled()) RunPartyTest();
     static const bool bRunCoordinationTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenCoordinationTest"));
     if (bRunCoordinationTest && !Kind && IsPlayerControlled()) RunCoordinationTest();
+    static const bool bRunBystanderTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenBystanderTest"));
+    if (bRunBystanderTest && !Kind && IsPlayerControlled()) RunBystanderTest();
     static const bool bRunBodyTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenBodyTest"));
     if (bRunBodyTest && !Kind && IsPlayerControlled()) RunBodyTest();
     static const bool bRunCameraTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenCameraTest"));
@@ -577,7 +712,8 @@ void AOrcenFighter::Tick(float Dt)
         return;
     }
     CounterTime = FMath::Max(0.f, CounterTime - Dt);
-    if (Kind) UpdateEnemy(Dt, Player);
+    if (IsBystander()) UpdateBystander(Dt, Player);
+    else if (IsGuard()) UpdateEnemy(Dt, Player);
     else MoveAndLook(Dt);
     Advance(Dt, Player);
     // Sample the opportunity in gameplay, independent of the HUD and recorder.
@@ -622,6 +758,10 @@ FString AOrcenFighter::ActionName() const
             if (SeekingGuards()) return TEXT("Seeking guards");
             return PriestProtector() ? TEXT("Sheltering") : TEXT("Guarding");
         }
+        if (IsBystanderFleeing()) return TEXT("Fleeing");
+        if (IsBystanderRetaliating()) return TEXT("Retaliating");
+        if (IsBystanderSeekingHelp()) return TEXT("Seeking guards");
+        if (IsBystander()) return TEXT("Idle");
         if (Kind) return bAlerted ? TEXT("Pursuit") : bSearching ? TEXT("Searching") : TEXT("Guarding");
         if (bSprinting) return bCrouchedStance ? TEXT("Crouch sprint") : TEXT("Sprint");
         return bCrouchedStance ? TEXT("Sneak") : TEXT("Ready");
@@ -677,6 +817,8 @@ void AOrcenFighter::SetAction(EOrcenAction Next, float Seconds)
     bParryRecovery = Action == EOrcenAction::Parry && Next == EOrcenAction::Recovery;
     bTurnAfterHit = false;
     Action = Next;
+    if (!IsLowTakedown()) bLowTakedown = false;
+    UpdateLowCoverCollision();
     if (Next != EOrcenAction::Windup && Next != EOrcenAction::Strike && Next != EOrcenAction::Recovery)
         KnifeHeading = FVector::ZeroVector;
     Duration = FMath::Max(0.f, Seconds);
@@ -691,7 +833,7 @@ void AOrcenFighter::SetAction(EOrcenAction Next, float Seconds)
     OrcenRecorder::Event(TEXT("action"), *this);
 }
 
-void AOrcenFighter::StartSwing(bool bSecond)
+void AOrcenFighter::StartSwing(bool bSecond, bool bAtLadder)
 {
     if (IsPriest()) return;
     Swing = OrcenTuning();
@@ -703,6 +845,16 @@ void AOrcenFighter::StartSwing(bool bSecond)
     Contacts.Reset();
     if (!Kind) KnifeHeading = GetActorForwardVector();
     SetAction(EOrcenAction::Windup, Kind ? Swing.Enemies[Kind - 1].Windup : Swing.KnifeWindup);
+    if (Kind >= 1 && Kind <= 3)
+    {
+        // At close range a shorter planted step leaves more of the same
+        // windup for lining up the cut. Fix the timing before the dodge.
+        const float FullStep = FMath::Min(Duration * .60f, Kind == 3 ? .40f : Kind == 2 ? .20f : .30f);
+        const double Gap = FVector::Dist2D(GetActorLocation(),LastKnown);
+        MeleeStepTime = bAtLadder ? FullStep :
+            FMath::Clamp(float(FullStep*Gap/MeleeStandOff()), FMath::Min(.20f,FullStep), FullStep);
+        if (IsGuard() && bHasContact && !bAtLadder) MeleeInspectionLeft = InspectionDuration;
+    }
 }
 
 bool AOrcenFighter::HasMeleePath(const AOrcenFighter* Target) const
@@ -719,7 +871,8 @@ bool AOrcenFighter::HasMeleePath(const AOrcenFighter* Target) const
 void AOrcenFighter::TurnMelee(FVector Direction, float Dt)
 {
     if (Direction.IsNearlyZero() || Dt <= 0.f) return;
-    const float Rate = Kind == 2 ? 600.f : Kind == 3 ? 390.f : 510.f;
+    const float Base = Kind == 2 ? 600.f : Kind == 3 ? 390.f : 510.f;
+    const float Rate = Base + (GuardFacingRate() - OrcenCombat::GuardTurnRate);
     const FRotator Aim(0., Direction.Rotation().Yaw, 0.);
     SetActorRotation(FMath::RInterpConstantTo(GetActorRotation(), Aim, Dt, Rate));
 }
@@ -732,8 +885,11 @@ bool AOrcenFighter::CanStepIntoReach(const FVector& Gap) const
     // Probe just the horizontal step needed to reach, plus 1 cm for sweep pullback.
     const FVector Pos = GetActorLocation();
     const FVector Step = Gap.GetSafeNormal2D() * (Shortfall + 1.);
-    return !GetWorld()->SweepTestByChannel(Pos, Pos + Step, FQuat::Identity, ECC_Camera,
-        GetCapsuleComponent()->GetCollisionShape());
+    const auto* Capsule = GetCapsuleComponent();
+    const double Half = bCrouchedStance ? OrcenCover::CrouchedClearance * .5 : Capsule->GetScaledCapsuleHalfHeight();
+    const FVector From = Pos + FVector(0,0,Half - Capsule->GetScaledCapsuleHalfHeight());
+    return !GetWorld()->SweepTestByChannel(From, From + Step, FQuat::Identity, ECC_Camera,
+        FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Half));
 }
 
 void AOrcenFighter::UpdateMelee(float Dt, AOrcenFighter* Player)
@@ -741,12 +897,15 @@ void AOrcenFighter::UpdateMelee(float Dt, AOrcenFighter* Player)
     const FVector Gap = Player->GetActorLocation() - GetActorLocation();
     const float Engage = Kind == 3 ? 195.f : Kind == 2 ? 155.f : 175.f;
     const bool bLadder = Player->IsOnLadder();
+    const double Contact = GetCapsuleComponent()->GetScaledCapsuleRadius() +
+        Player->GetCapsuleComponent()->GetScaledCapsuleRadius() + 8.;
+    const bool bEnteringCover = Player->IsUnderLowCover() && !IsUnderLowCover() && Gap.Size2D() > Contact;
     const bool bInPosition = bLadder ? CanHitOnLadder(Player) :
-        Gap.Size2D() <= Engage && HasMeleePath(Player) && CanStepIntoReach(Gap);
+        !bEnteringCover && Gap.Size2D() <= Engage && HasMeleePath(Player) && CanStepIntoReach(Gap);
     if (bInPosition && ((bLadder && Gap.Size2D()<39.) ||
         OrcenCombat::WithinArc(GetActorForwardVector(), Gap, 30.f)))
     {
-        StartSwing();
+        StartSwing(false,bLadder);
         return;
     }
     TurnMelee(Gap, Dt);
@@ -767,7 +926,7 @@ void AOrcenFighter::AdvanceMelee(float Previous, AOrcenFighter* Player)
 {
     // Plant and commit while the weapon is drawn. A shorter tuned windup
     // still leaves at least 40% of the tell to turn and close the gap.
-    const float StepTime = FMath::Min(Duration * .60f, Kind == 3 ? .40f : Kind == 2 ? .20f : .30f);
+    const float StepTime = MeleeStepTime;
     const float CommitAt = Duration - StepTime;
     if (Player && Player->IsOnLadder())
     {
@@ -787,7 +946,7 @@ void AOrcenFighter::AdvanceMelee(float Previous, AOrcenFighter* Player)
         // within blade reach, but a runner can clear the fixed line or tip.
         const FVector Lead = Player->GetVelocity().GetClampedToMaxSize2D(300.) * StepTime;
         TurnMelee(Gap + Lead, FollowTime);
-        const double StandOff = Kind == 3 ? 136. : Kind == 2 ? 106. : 117.;
+        const double StandOff = MeleeStandOff();
         if (Gap.Size2D() > StandOff && OrcenCombat::WithinArc(GetActorForwardVector(), Gap, 55.f))
         {
             const double Travel = FMath::Min(Gap.Size2D() - StandOff,
@@ -813,7 +972,7 @@ void AOrcenFighter::AdvanceMelee(float Previous, AOrcenFighter* Player)
 
 AOrcenFighter* AOrcenFighter::GetCounterTarget() const
 {
-    if (IsApproaching() || IsClimbing() || IsAirborne()) return nullptr;
+    if (IsApproaching() || IsClimbing() || IsAirborne() || IsUnderLowCover()) return nullptr;
     AOrcenFighter* Target = CounterTarget.Get();
     if (CounterTime <= 0.f || !Target || !Target->IsAlive() || !IsAlive()) return nullptr;
     if (Target->IsOnLadder()) return CanHitOnLadder(Target) ? Target : nullptr;
@@ -832,7 +991,7 @@ void AOrcenFighter::Attack()
     }
     if (const AOrcenFighter* Target = GetCounterTarget())
     {
-        bCrouchedStance = false;
+        SetCrouchedStance(false);
         Face(Target->GetActorLocation() - GetActorLocation());
         CounterTime = 0.f;
         Contacts.Reset();
@@ -857,7 +1016,7 @@ void AOrcenFighter::Attack()
             FindMeleeTarget(OrcenTuning().KnifeReach) == Target)
             FailTakedown(Target);
     }
-    bCrouchedStance = false;
+    SetCrouchedStance(false);
     StartSwing();
 }
 
@@ -903,6 +1062,7 @@ void AOrcenFighter::TurnParry()
 
 void AOrcenFighter::BeginParry(FKey Key)
 {
+    if (IsUnderLowCover()) return;
     const float Cooldown = ParryCooldownLeft();
     if (Cooldown > 0.f)
     {
@@ -921,7 +1081,7 @@ void AOrcenFighter::BeginParry(FKey Key)
     ParryDeniedTime = 0.f;
     const float Cost = ParryCost();
     SpendStamina(Cost);
-    bCrouchedStance = false;
+    SetCrouchedStance(false);
     Swing = OrcenTuning();
     ParryKey = Key;
     ParryTurnLeft = Swing.ParryTurnDegrees;
@@ -949,7 +1109,7 @@ void AOrcenFighter::Roll()
 
 void AOrcenFighter::RollWithFallback(FVector Fallback)
 {
-    if (Action != EOrcenAction::Idle || IsAirborne()) return;
+    if (Action != EOrcenAction::Idle || IsAirborne() || IsUnderLowCover()) return;
     SyncStaminaCapacity();
     const float Cost = RollCost();
     if (!CanAffordRoll())
@@ -961,7 +1121,7 @@ void AOrcenFighter::RollWithFallback(FVector Fallback)
     }
     RollDeniedTime = 0.f;
     SpendStamina(Cost);
-    bCrouchedStance = false;
+    SetCrouchedStance(false);
     Swing = OrcenTuning();
     if (APlayerController* PC = Cast<APlayerController>(GetController())) MoveDirection = ReadMovement(PC);
     if (MoveDirection.IsNearlyZero()) MoveDirection = Fallback;
@@ -979,10 +1139,37 @@ AOrcenFighter* AOrcenFighter::GetStealthTarget() const
     {
         const double Gap = FVector::Dist2D(It->GetActorLocation(),GetActorLocation());
         if (Gap > Best || !CanAmbush(*It)) continue;
+        if (Target && Gap == Best &&
+            (Target->IsGuard() != It->IsGuard() ? Target->IsGuard() : Target->GuardId < It->GuardId)) continue;
         Best = Gap;
         Target = *It;
     }
     return Target;
+}
+
+bool AOrcenFighter::NeedsLowTakedown(const AOrcenFighter* Target) const
+{
+    if (IsUnderLowCover() || Target->IsUnderLowCover()) return true;
+    if (!bCrouchedStance) return false;
+    const FVector Pos = GetActorLocation();
+    const FVector Gap = Target->GetActorLocation() - Pos;
+    const double Step = Gap.Size2D() - TakedownHoldDistance;
+    return Step > 0. && GetWorld()->SweepTestByObjectType(Pos, Pos + Gap.GetSafeNormal2D() * Step,
+        GetActorQuat(), FCollisionObjectQueryParams(OrcenCover::LowRoof), GetCapsuleComponent()->GetCollisionShape(),
+        FCollisionQueryParams(SCENE_QUERY_STAT(OrcenTakedownRoof), false, this));
+}
+
+bool AOrcenFighter::HasTakedownPath(const AOrcenFighter* Target, bool bLow) const
+{
+    if (!HasMeleePath(Target)) return false;
+    if (!bLow) return HasSight(Target);
+    // Use the lowered contact height for both fighters, including the first frame
+    // under a lintel before the visual pose has caught up with movement.
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenLowTakedownSight), false, this);
+    for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It) Query.AddIgnoredActor(*It);
+    const FVector Eye(0, 0, OrcenCover::CrouchedEyeOffset);
+    return !GetWorld()->LineTraceTestByChannel(GetActorLocation() + Eye, Target->GetActorLocation() + Eye,
+        ECC_Visibility, Query);
 }
 
 bool AOrcenFighter::CanAmbush(const AOrcenFighter* Target) const
@@ -991,19 +1178,23 @@ bool AOrcenFighter::CanAmbush(const AOrcenFighter* Target) const
     // sighting or chase call rules it out, including during the step-in.
     if (!Target->Kind || !Target->IsAlive() || Target->IsAirborne() ||
         Target->Action != EOrcenAction::Idle ||
-        Target->bAlerted || Target->bHasContact || Target->IsListening())
+        Target->bAlerted || Target->bHasContact || Target->IsListening() || Target->CombatStep.Point.IsSet() ||
+        (Target->bSearching && Target->MeleeInspectionLeft > 0.f))
         return false;
     const FVector Gap = Target->GetActorLocation() - GetActorLocation();
     if (FMath::Abs(Gap.Z)>34. || !OrcenCombat::WithinArc(Target->GetActorForwardVector(),Gap,50.f) ||
-        !OrcenCombat::WithinArc(GetActorForwardVector(),Gap,65.f) || !HasSight(Target) || !HasMeleePath(Target)) return false;
+        !OrcenCombat::WithinArc(GetActorForwardVector(),Gap,65.f)) return false;
+    const bool bLow = IsLowTakedown() || NeedsLowTakedown(Target);
     // A clear eye ray over a low obstacle is insufficient to reach the hold.
-    return ClearStep(GetActorLocation()+Gap.GetSafeNormal2D()*FMath::Max(0.,Gap.Size2D()-83.));
+    return HasTakedownPath(Target, bLow) && ClearStep(GetActorLocation() +
+        Gap.GetSafeNormal2D() * FMath::Max(0., Gap.Size2D() - TakedownHoldDistance), bLow);
 }
 
 void AOrcenFighter::FailTakedown(AOrcenFighter* Target)
 {
     if (!Target || !Target->IsAlive()) return;
-    bCrouchedStance = false;
+    const bool bLow = IsLowTakedown() || NeedsLowTakedown(Target);
+    if (!bLow) SetCrouchedStance(false);
     // A moving guard can cross the step limit just before our next tick.
     // Allow one capsule radius of drift on a committed rush or grab, but
     // don't report the player's position across a wall or a sudden large gap.
@@ -1011,8 +1202,13 @@ void AOrcenFighter::FailTakedown(AOrcenFighter* Target)
     const double Range = Action == EOrcenAction::Idle ? T.KnifeReach :
         T.StealthReach + (ApproachingStealth() ? StepAllowance() : 0.) + Target->GetCapsuleComponent()->GetScaledCapsuleRadius();
     if (!IsAlive() || FVector::Dist2D(GetActorLocation(),Target->GetActorLocation()) > Range ||
-        !HasSight(Target) || !HasMeleePath(Target)) return;
+        !HasTakedownPath(Target, bLow)) return;
     OrcenRecorder::Event(TEXT("takedown_failed"), *this, Target);
+    if (Target->IsBystander())
+    {
+        Target->BystanderWitness(this, Target);
+        return;
+    }
     // Only the intended victim identifies the player. Alert handles ordinary
     // calls and preserves each listener's own detection progress.
     Target->Awareness = 1.f;
@@ -1022,6 +1218,9 @@ void AOrcenFighter::FailTakedown(AOrcenFighter* Target)
 
 void AOrcenFighter::GrabForTakedown(AOrcenFighter* Target)
 {
+    bLowTakedown = IsLowTakedown() || NeedsLowTakedown(Target);
+    if (bLowTakedown) SetCrouchedStance(true);
+    Target->bLowTakedown = bLowTakedown;
     TakedownStart = GetActorLocation();
     HeldTarget = Target;
     Target->HeldBy = this;
@@ -1060,14 +1259,18 @@ void AOrcenFighter::AdvanceTakedown(float Dt)
     const FVector Guard = Target->GetActorLocation();
     const FVector Direction = (Guard - TakedownStart).GetSafeNormal2D();
     const float Approach = FMath::SmoothStep(0.f, .42f, ActionProgress());
-    const double Distance = FMath::Max(0., (Guard - TakedownStart).Size2D() - 83.);
+    const double Distance = FMath::Max(0., (Guard - TakedownStart).Size2D() - TakedownHoldDistance);
     FVector Offset = TakedownStart + Direction * (Approach * Distance) - GetActorLocation();
     Offset.Z = 0.;
-    AddActorWorldOffset(Offset, true);
+    if (IsLowTakedown() && !ClearStep(GetActorLocation() + Offset, true))
+        return CancelTakedown();
+    FHitResult Hit;
+    AddActorWorldOffset(Offset, true, &Hit);
+    if (IsLowTakedown() && Hit.bBlockingHit) return CancelTakedown();
     Face(Guard - GetActorLocation(), Dt);
     Target->Elapsed = Elapsed;
     if (Elapsed < Duration * TakedownImpactFraction) return;
-    if (GetDistanceTo(Target) > 100.f || !HasSight(Target) || !HasMeleePath(Target))
+    if (GetDistanceTo(Target) > 100.f || !HasTakedownPath(Target, IsLowTakedown()))
     {
         CancelTakedown();
         return;
@@ -1083,6 +1286,7 @@ void AOrcenFighter::AdvanceTakedown(float Dt)
         Target->HP -= Damage;
         Target->bSurvivedTakedown = true;
         FailTakedown(Target);
+        Target->NotifyBystandersOfViolence(this);
         Target->SetAction(EOrcenAction::Stagger, .88f);
     }
     else Target->Kill(this);
@@ -1117,7 +1321,8 @@ AOrcenFighter* AOrcenFighter::FindMeleeTarget(double Range) const
         if (Kind) { Best = Victim; break; }
         // Prefer a centred cut, with nearby opponents winning close calls.
         const double Score = GetActorForwardVector().Dot(Delta.GetSafeNormal2D()) - .25 * Distance / FMath::Max(1.,Range);
-        if (!Best || Score > BestScore || (Score == BestScore && Victim->GuardId < Best->GuardId))
+        if (!Best || Score > BestScore || (Score == BestScore &&
+            (Victim->IsGuard() != Best->IsGuard() ? Victim->IsGuard() : Victim->GuardId < Best->GuardId)))
         {
             Best = Victim;
             BestScore = Score;
@@ -1184,20 +1389,26 @@ void AOrcenFighter::ReceiveHit(AOrcenFighter* From, float Damage, bool bProjecti
     else if (!From->Kind)
     {
         From->CameraKick = From->Action == EOrcenAction::Counter ? 1.5f : .7f;
-        // A knife connecting from the ladder identifies the attacker even
-        // from behind. Subsequent tracking still needs a clear view.
-        if (From->IsOnLadder())
+        if (IsGuard())
         {
-            bRecognizedPlayer = true;
-            Awareness = 1.f;
+            // A knife connecting from the ladder identifies the attacker even
+            // from behind. Subsequent tracking still needs a clear view.
+            if (From->IsOnLadder())
+            {
+                bRecognizedPlayer = true;
+                Awareness = 1.f;
+            }
+            Alert(From);
+            if (!bProjectile && !From->IsOnLadder() && !IsPriest()) MeleeInspectionLeft = InspectionDuration;
         }
-        Alert(From);
     }
     HP = FMath::Max(0.f, HP - Damage);
     // A mathematically lethal fraction can leave a few millionths of a hit point.
     if (Multiplier < 1.f && HP <= UE_KINDA_SMALL_NUMBER) HP = 0.f;
     OrcenRecorder::Event(bProjectile ? TEXT("bolt_hit") : TEXT("hit"), *this, From, Damage);
     if (HP <= 0.f) { Kill(From); return; }
+    if (IsBystander()) BystanderWitness(From, this);
+    if (!From->Kind && Kind) NotifyBystandersOfViolence(From);
     // A surviving attacker finishes the swing or cast, even on the first
     // frame of windup. Recovery is a separate action after contact ends.
     if (IsWindup() || Action == EOrcenAction::Strike || Action == EOrcenAction::Counter || IsLadderAttacking())
@@ -1221,17 +1432,43 @@ void AOrcenFighter::ReceiveHit(AOrcenFighter* From, float Damage, bool bProjecti
     if (!Kind || Kind == 4 || IsClimbing() || (Kind != 3 && Action == EOrcenAction::Idle))
     {
         BufferedStrike = CounterTime = 0.f;
-        bCrouchedStance = false;
+        SetCrouchedStance(false);
         SetAction(EOrcenAction::Stagger, Kind == 4 ? .38f : .18f);
         // A close hit gives a melee guard a direction to turn toward
         // during recoil. Parries and friendly bolts never supply that cue.
-        bTurnAfterHit = Kind >= 1 && Kind <= 3 && !From->Kind && !bProjectile;
+        bTurnAfterHit = IsGuard() && Kind <= 3 && !From->Kind && !bProjectile;
+    }
+}
+
+bool AOrcenFighter::SeesViolence(const AOrcenFighter* Player, const AOrcenFighter* Victim) const
+{
+    if (!IsAlive() || IsHeld()) return false;
+    const FOrcenTuning& T = OrcenTuning();
+    auto Sees = [&](const AOrcenFighter* Subject)
+    {
+        const FVector Delta = Subject->GetActorLocation() - GetActorLocation();
+        return Delta.Size2D() <= T.SightDistance &&
+            OrcenCombat::WithinArc(GetActorForwardVector(), Delta, T.SightAngle * .5f) &&
+            HasSight(Subject, true);
+    };
+    return Sees(Player) && Sees(Victim);
+}
+
+void AOrcenFighter::NotifyBystandersOfViolence(AOrcenFighter* Player) const
+{
+    if (!OrcenTuning().bEnableAI || !Player || Player->Kind || !Player->IsAlive()) return;
+    for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
+    {
+        if (*It == this || (It->Bystander != EOrcenBystander::Witness && It->Bystander != EOrcenBystander::Collaborator))
+            continue;
+        if (It->SeesViolence(Player, this)) It->BystanderWitness(Player, this);
     }
 }
 
 void AOrcenFighter::Kill(AOrcenFighter* Killer)
 {
     HP = Awareness = BoltTime = 0.f;
+    if (IsBystander()) BystanderState = {};
     ParryChainUntil = ParryCooldownUntil = ParryTurnLeft = 0.;
     LastParryCooldown = CounterTime = 0.f;
     RollDeniedTime = ParryDeniedTime = 0.f;
@@ -1245,27 +1482,22 @@ void AOrcenFighter::Kill(AOrcenFighter* Killer)
     // Check both participants at the instant of impact, before death clears
     // the victim's ladder pose. Hearing a call or finding a body later
     // never supplies a personal identification.
-    const FOrcenTuning& T = OrcenTuning();
-    if (T.bEnableAI && Kind && Killer && !Killer->Kind && Killer->IsAlive())
+    if (OrcenTuning().bEnableAI && Kind && Killer && !Killer->Kind && Killer->IsAlive())
     {
+        NotifyBystandersOfViolence(Killer);
         for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
         {
             AOrcenFighter* Observer = *It;
-            if (!Observer->Kind || !Observer->IsAlive() || Observer->IsHeld()) continue;
-            auto Sees = [Observer,&T](const AOrcenFighter* Subject)
-            {
-                const FVector Delta = Subject->GetActorLocation() - Observer->GetActorLocation();
-                return Delta.Size2D() <= T.SightDistance &&
-                    OrcenCombat::WithinArc(Observer->GetActorForwardVector(),Delta,T.SightAngle*.5f) &&
-                    Observer->HasSight(Subject,true);
-            };
-            if (!Sees(Killer) || !Sees(this)) continue;
+            if (!Observer->IsGuard() || !Observer->SeesViolence(Killer, this)) continue;
             Observer->Awareness = 1.f;
             Observer->bRecognizedPlayer = true;
             // Remember the death personally. NoticeBody still owns the
             // party's one-time search extension when it finds the body.
-            Observer->SeenBodies.Add(this);
-            if (Observer->IsPriest()) Observer->ForgetGuardPosts(this);
+            if (IsGuard())
+            {
+                Observer->SeenBodies.Add(this);
+                if (Observer->IsPriest()) Observer->ForgetGuardPosts(this);
+            }
             OrcenRecorder::Event(TEXT("kill_witnessed"), *Observer, this);
             Observer->Alert(Killer);
         }
@@ -1355,7 +1587,7 @@ void AOrcenFighter::Advance(float Dt, AOrcenFighter* Player)
         case EOrcenAction::Windup:
             if (Kind == 4)
             {
-                const FVector Hand = GetActorLocation() + FVector(0,0,50);
+                const FVector Hand = GetActorLocation() + FVector(0,0,OrcenCombat::CastingHeight(*this));
                 BoltLocation = Hand + GetActorForwardVector() * BoltOffset;
                 const FVector Direction = FRotator(BoltPitch,GetActorRotation().Yaw,0.).Vector();
                 // Respect the final tell. A late obstruction can cancel the
@@ -1379,7 +1611,7 @@ void AOrcenFighter::Advance(float Dt, AOrcenFighter* Player)
             // LastKnown is only refreshed by confirmed sightings.
             if (Kind == 2 && !bFollowup && Player && Player->IsAlive() &&
                 CanStepIntoReach(LastKnown - GetActorLocation()))
-                StartSwing(true);
+                StartSwing(true,Player->IsOnLadder());
             else
             {
                 // A corner picked before the attack may be behind us after the lunge.
@@ -1406,9 +1638,107 @@ void AOrcenFighter::Advance(float Dt, AOrcenFighter* Player)
 
 namespace OrcenRoutes
 {
+    // A guard ducks a stride before the leading lip and stands once the
+    // trailing edge clears the capsule. Measure both directions because a
+    // leg can start inside cover or end just beyond it.
+    constexpr double DuckAhead = 70., WaypointReach = 35.;
+    static FCollisionShape StandingShape() { return FCollisionShape::MakeCapsule(39.f,96.f); }
+
+    static double Slowdown(double Speed)
+    {
+        return FMath::Max(0., Speed / FMath::Max(1.f,OrcenTuning().CrouchSpeed) - 1.);
+    }
+
+    struct FWalk
+    {
+        double Length, Forward = 0., Reverse = 0.;
+        double Cost(double Extra, bool bReverse = false) const
+        {
+            return Length + Extra*(bReverse ? Reverse : Forward);
+        }
+    };
+
+    // Use the actual roof components, including rotated or adjoining pieces.
+    // Sweeping from each end gives entry and exit even for partial crossings.
+    static FWalk Measure(UWorld* World, FVector From, FVector To)
+    {
+        FWalk Walk{FVector::Dist2D(From,To)};
+        if (!World || Walk.Length < UE_SMALL_NUMBER) return Walk;
+        const FCollisionObjectQueryParams Roofs(OrcenCover::LowRoof);
+        auto Sweep = [&](FVector A, FVector B, TArray<FHitResult>& Hits)
+        {
+            World->SweepMultiByObjectType(Hits,A,B,FQuat::Identity,Roofs,StandingShape());
+            // Chaos can discard a penetrating start when movement is away
+            // from the surface (even the small step down to a graph corner).
+            // Restore those contacts at distance zero before joining spans.
+            TArray<FOverlapResult> Initial;
+            World->OverlapMultiByObjectType(Initial,A,FQuat::Identity,Roofs,StandingShape());
+            for (const FOverlapResult& Touch : Initial)
+            {
+                if (Hits.ContainsByPredicate([&](const FHitResult& H)
+                    { return H.Component == Touch.Component && H.Item == Touch.ItemIndex; })) continue;
+                FHitResult Hit(0.f);
+                Hit.Component = Touch.Component;
+                Hit.Item = Touch.ItemIndex;
+                Hits.Insert(Hit,0);
+            }
+        };
+        TArray<FHitResult> In, Out;
+        Sweep(From,To,In);
+        if (In.IsEmpty()) return Walk;
+        Sweep(To,From,Out);
+
+        // A multi-sweep is ordered by entry time. Union overlapping ranges
+        // before charging for crouching, including shared approach space.
+        auto Covered = [&](const TArray<FHitResult>& Entries, const TArray<FHitResult>& Exits)
+        {
+            double Total = 0., Until = 0.;
+            for (const FHitResult& Entry : Entries)
+            {
+                const FHitResult* Exit = Exits.FindByPredicate([&](const FHitResult& Hit)
+                {
+                    return Entry.Component == Hit.Component && Entry.Item == Hit.Item;
+                });
+                if (!Exit) continue;
+                const double Start = FMath::Max(Until,Entry.Time*Walk.Length-DuckAhead);
+                Until = FMath::Max(Until,(1.-Exit->Time)*Walk.Length);
+                Total += FMath::Max(0.,Until-Start);
+            }
+            return Total;
+        };
+        Walk.Forward = Covered(In,Out);
+        Walk.Reverse = Covered(Out,In);
+        return Walk;
+    }
+
+    double DirectCost(UWorld* World, FVector From, FVector To, double Speed)
+    {
+        if (!(Speed>0.) || !FMath::IsFinite(Speed) || (World && !Clear(World,From,To,true))) return DBL_MAX;
+        const double Extra = Slowdown(Speed);
+        return Extra > 0. ? Measure(World,From,To).Cost(Extra) : FVector::Dist2D(From,To);
+    }
+
+    // The fighter retains its standing capsule against walls while ducking.
+    // Check that footprint, then use the shorter profile for low roofs alone.
+    static bool CrouchClear(UWorld* World, FVector From, FVector To, const FCollisionShape& Shape)
+    {
+        const FCollisionObjectQueryParams Roofs(OrcenCover::LowRoof);
+        const FVector Lower(0, 0, OrcenCover::CrouchedClearance * .5 - 96.);
+        const auto Low = FCollisionShape::MakeCapsule(Shape.GetCapsuleRadius(), OrcenCover::CrouchedClearance * .5);
+        FCollisionResponseParams IgnoreRoof;
+        IgnoreRoof.CollisionResponse.SetResponse(OrcenCover::LowRoof, ECR_Ignore);
+        if (From.Equals(To))
+            return !World->OverlapBlockingTestByChannel(From, FQuat::Identity, ECC_Camera, Shape,
+                FCollisionQueryParams::DefaultQueryParam, IgnoreRoof) &&
+                !World->OverlapAnyTestByObjectType(From + Lower, FQuat::Identity, Roofs, Low);
+        return !World->SweepTestByChannel(From, To, FQuat::Identity, ECC_Camera, Shape,
+            FCollisionQueryParams::DefaultQueryParam, IgnoreRoof) &&
+            !World->SweepTestByObjectType(From + Lower, To + Lower, FQuat::Identity, Roofs, Low);
+    }
+
     // The arena is built at runtime without a baked navmesh. Test the same solid
     // geometry used for movement and cache connections between cover corners.
-    bool Clear(UWorld* World, FVector From, FVector To)
+    bool Clear(UWorld* World, FVector From, FVector To, bool bAllowCrouch)
     {
         using namespace OrcenGallery;
         if (Contains(From) != Contains(To) && !StairSide(From) && !StairSide(To)) return false;
@@ -1432,21 +1762,61 @@ namespace OrcenRoutes
         // Flattening elevated endpoints would place the sweep inside stone.
         From.Z = FMath::Max(98., From.Z);
         To.Z = FMath::Max(98., To.Z);
-        return !World->SweepTestByChannel(From, To, FQuat::Identity, ECC_Camera, Shape);
+        const bool bBlocked = From.Equals(To) ?
+            World->OverlapBlockingTestByChannel(From, FQuat::Identity, ECC_Camera, Shape) :
+            World->SweepTestByChannel(From, To, FQuat::Identity, ECC_Camera, Shape);
+        if (bBlocked) return bAllowCrouch && CrouchClear(World, From, To, Shape);
+        if (bAllowCrouch) return true;
+        // The shorter walk probe clears stair risers, but a low roof must
+        // clear the fighter's full standing height before walking upright.
+        const FCollisionObjectQueryParams Roofs(OrcenCover::LowRoof);
+        return From.Equals(To) ?
+            !World->OverlapAnyTestByObjectType(From,FQuat::Identity,Roofs,StandingShape()) :
+            !World->SweepTestByObjectType(From,To,FQuat::Identity,Roofs,StandingShape());
     }
 
     struct FMap
     {
         TWeakObjectPtr<UWorld> Owner;
         TArray<FVector> Corners;
-        TArray<TArray<int32>> Links;
+        struct FLink { int32 Index; FWalk Incoming; };
+        TArray<TArray<FLink>> Links;
         struct FTree
         {
             FVector Goal;
+            double Extra;
+            bool bReverse;
             TArray<double> Cost;
             TArray<int32> Next;
         };
-        TArray<FTree> Landings;
+        TArray<FVector> Landings;
+        TArray<FTree> CachedTrees;
+
+        void RoofCorners(UWorld* World, const FBox& Roof)
+        {
+            const FVector Center = Roof.GetCenter();
+            // Keep mouth waypoints outside the whole duck approach. A point
+            // partway along it would split the slowdown across two legs and
+            // make backtracking to the lip look cheaper than continuing.
+            const double Approach = DuckAhead + StandingShape().GetCapsuleRadius();
+            TArray<FVector, TInlineAllocator<5>> Candidates{Center};
+            for (double Side : {-1.,1.})
+            {
+                Candidates.Add(Center + FVector(Side * (Roof.GetExtent().X + Approach), 0, 0));
+                Candidates.Add(Center + FVector(0, Side * (Roof.GetExtent().Y + Approach), 0));
+            }
+            for (FVector Point : Candidates)
+            {
+                // Project each open side and the space below the roof onto
+                // its floor. Solid panels are removed by the clearance check.
+                Point.Z = Roof.Min.Z - 1.;
+                FHitResult Floor;
+                if (!World->LineTraceSingleByChannel(Floor, Point, Point - FVector(0,0,250.), ECC_Camera) ||
+                    Floor.ImpactNormal.Z < .7) continue;
+                Point.Z = Floor.ImpactPoint.Z + 98.;
+                Corners.AddUnique(Point);
+            }
+        }
 
         void GroundCorners(UWorld* World)
         {
@@ -1459,12 +1829,13 @@ namespace OrcenRoutes
             {
                 for (auto* Group : TInlineComponentArray<UInstancedStaticMeshComponent*>(*It))
                 {
-                    if (!Group->GetStaticMesh() || !Group->IsCollisionEnabled()) continue;
+                    if (!Group->GetStaticMesh() || !Group->IsCollisionEnabled() || Group->ComponentHasTag(TEXT("OrcenStair"))) continue;
                     for (int32 I = 0; I < Group->GetInstanceCount(); ++I)
                     {
                         FTransform Pose;
                         if (!Group->GetInstanceTransform(I, Pose, true)) continue;
                         const FBox Box = Group->GetStaticMesh()->GetBoundingBox().TransformBy(Pose);
+                        if (Group->GetCollisionObjectType() == OrcenCover::LowRoof) RoofCorners(World, Box);
                         if (Box.Max.Z < 10 || Box.Min.Z > 185 || Box.GetSize().GetMax() > 2000.) continue;
                         if (OrcenDais::Height(Box.GetCenter()) > 0.) continue;
                         const FVector Mid = Box.GetCenter();
@@ -1498,6 +1869,21 @@ namespace OrcenRoutes
                 for (double X : {StairStart - 90., StairEnd + 90.})
                     Corners.Add(FVector(X*Side, (InnerY-74.)*Side, 98.));
             }
+            // Sample outside the stair envelopes instead of pathfinding
+            // around each individual riser or wedge.
+            for (const auto& F : OrcenStairs::Flights())
+            {
+                Corners.Add(F.Foot);
+                const FBox Box = F.Bounds.ExpandBy(75.);
+                for (double X : {Box.Min.X, Box.Max.X})
+                    for (double Y : {Box.Min.Y, Box.Max.Y}) Corners.Add({X,Y,98.});
+                if (F.bSpiral)
+                    for (int32 I=0; I<12; ++I)
+                    {
+                        const FVector Dir = FRotator(0.,30.*I,0.).Vector();
+                        Corners.Add(F.Center+Dir*(FVector::Dist2D(F.Center,F.Steps[0].Start)+F.Width*.5+75.)+FVector(0,0,98));
+                    }
+            }
             for (double X : {-InnerX-75., LadderFace+75.})
                 for (double Y : {LadderY-LadderHalf-66.,LadderY+LadderHalf+66.})
                     Corners.Add(FVector(X,Y,98.));
@@ -1512,6 +1898,7 @@ namespace OrcenRoutes
             if (!bGallery) GroundCorners(World);
             else
             {
+                for (const auto& F : OrcenStairs::Flights()) Corners.Add(F.Top);
                 // The outer aisle connects both sides of each stairwell.
                 for (double Side : {-1.,1.})
                 {
@@ -1523,89 +1910,119 @@ namespace OrcenRoutes
             }
             Corners.RemoveAll([World](FVector Point)
             {
-                return World->OverlapBlockingTestByChannel(Point,FQuat::Identity,ECC_Camera,
-                    FCollisionShape::MakeCapsule(39.f,96.f));
+                const auto Shape = FCollisionShape::MakeCapsule(39.f,96.f);
+                return World->OverlapBlockingTestByChannel(Point,FQuat::Identity,ECC_Camera,Shape) &&
+                    !CrouchClear(World, Point, Point, Shape);
             });
             Links.SetNum(Corners.Num());
             for (int32 I = 0; I < Corners.Num(); ++I)
                 for (int32 J = 0; J < I; ++J)
-                    if (Clear(World, Corners[I], Corners[J]))
+                    if (Clear(World, Corners[I], Corners[J], true))
                     {
-                        Links[I].Add(J);
-                        Links[J].Add(I);
+                        FWalk Leg = Measure(World,Corners[J],Corners[I]);
+                        Links[I].Add(FLink{J,Leg});
+                        Swap(Leg.Forward,Leg.Reverse);
+                        Links[J].Add(FLink{I,Leg});
                     }
 
-            // The floors and their entrances are fixed for this world. Cache
-            // the shortest paths to each landing once for every guard.
+            // Only fixed landings share trees. Reprice on a speed change
+            // using stored geometry, without baking tuning into the graph.
             Landings.Reset();
-            for (const FCrossing& Crossing : Crossings)
-                Landings.Add(PathsTo(World,bGallery ? Crossing.Top : Crossing.Foot));
+            for (const FCrossing& Crossing : Crossings())
+                Landings.Add(bGallery ? Crossing.Top : Crossing.Foot);
+            CachedTrees.Reset();
         }
 
-        FTree PathsTo(UWorld* World, FVector Goal, bool bRetestLinks = false) const
+        FTree PathsTo(UWorld* World, FVector Goal, double Extra, bool bReverse, bool bRetestLinks = false) const
         {
             FTree Tree;
             Tree.Goal = Goal;
+            Tree.Extra = Extra;
+            Tree.bReverse = bReverse;
             Tree.Cost.Reserve(Corners.Num());
             Tree.Next.Init(INDEX_NONE,Corners.Num());
             for (const FVector& Corner : Corners)
-                Tree.Cost.Add(Clear(World,Corner,Goal) ? FVector::Dist2D(Corner,Goal) : DBL_MAX);
+                Tree.Cost.Add(Clear(World,Corner,Goal,true) ? Measure(World,Corner,Goal).Cost(Extra,bReverse) : DBL_MAX);
             TBitArray<> Done(false,Corners.Num());
             for (;;)
             {
                 int32 I = INDEX_NONE;
                 for (int32 J = 0; J < Corners.Num(); ++J)
                     if (!Done[J] && Tree.Cost[J] < (I == INDEX_NONE ? DBL_MAX : Tree.Cost[I])) I = J;
-                if (I == INDEX_NONE) return Tree;
+                if (I == INDEX_NONE || Tree.Cost[I] == DBL_MAX) return Tree;
                 Done[I] = true;
-                for (int32 J : Links[I])
+                for (const FLink& Link : Links[I])
                 {
-                    const double Via = Tree.Cost[I] + FVector::Dist2D(Corners[I],Corners[J]);
-                    if (Via >= Tree.Cost[J] || (bRetestLinks && !Clear(World,Corners[J],Corners[I]))) continue;
+                    const int32 J = Link.Index;
+                    const double Via = Tree.Cost[I] + Link.Incoming.Cost(Extra,bReverse);
+                    if (Via >= Tree.Cost[J] || (bRetestLinks && !Clear(World,Corners[J],Corners[I],true))) continue;
                     Tree.Cost[J] = Via;
                     Tree.Next[J] = I;
                 }
             }
         }
 
-        FVector Next(UWorld* World, const FVector& From, const FVector& To, double* Distance = nullptr) const
+        double BestWalk(UWorld* World, FVector From, FVector To, double Speed, double Direct, FVector* First)
         {
             check(Owner.Get() == World);
-            const FTree* Tree = Landings.FindByPredicate([&](const FTree& T){ return T.Goal.Equals(To); });
+            // For departures from a fixed landing, solve back to that
+            // landing using the opposite direction of every edge.
+            const bool bReverse = !First && Landings.Contains(From) && !Landings.Contains(To);
+            if (bReverse) Swap(From,To);
+            const double Extra = Slowdown(Speed);
             FTree Local;
-            if (!Tree)
+            FTree* Tree = &Local;
+            if (Landings.Contains(To))
             {
-                Local = PathsTo(World,To);
-                Tree = &Local;
+                Tree = CachedTrees.FindByPredicate([&](const FTree& T)
+                    { return T.Goal == To && T.bReverse == bReverse && T.Extra == Extra; });
+                if (!Tree)
+                {
+                    // Bound the cache even when the debug sliders are moving.
+                    if (CachedTrees.Num() >= 8*Landings.Num()) CachedTrees.Reset();
+                    Tree = &CachedTrees.Add_GetRef(PathsTo(World,To,Extra,bReverse));
+                }
             }
+            else Local = PathsTo(World,To,Extra,bReverse);
             for (int32 Attempt=0; ; ++Attempt)
             {
-                double Best = DBL_MAX;
-                int32 First = INDEX_NONE;
+                double Best = Direct;
+                int32 Corner = INDEX_NONE;
                 for (int32 I=0; I<Corners.Num(); ++I)
                 {
-                    const double Via = Tree->Cost[I] + FVector::Dist2D(From,Corners[I]);
-                    if (Via < Best && !From.Equals(Corners[I]) && Clear(World,From,Corners[I]))
+                    const double Leg = FVector::Dist2D(From,Corners[I]);
+                    if (Tree->Cost[I] + Leg >= Best || Leg < UE_SMALL_NUMBER) continue;
+                    // Do not reselect a waypoint movement already considers
+                    // reached when the next destination is accessible.
+                    if (Direct != DBL_MAX && Leg < WaypointReach) continue;
+                    // Never split a straight, traversable segment merely to
+                    // shorten the measured duck approach at a waypoint.
+                    if (Direct != DBL_MAX && FMath::IsNearlyEqual(Leg + FVector::Dist2D(Corners[I],To),
+                        FVector::Dist2D(From,To),.01)) continue;
+                    if (!Clear(World,From,Corners[I],true)) continue;
+                    const double Via = Tree->Cost[I] + Measure(World,From,Corners[I]).Cost(Extra,bReverse);
+                    if (Via < Best)
                     {
                         Best = Via;
-                        First = I;
+                        Corner = I;
                     }
                 }
                 // Even a cached walk must still pass every sweep. If a new
                 // obstruction appeared, solve again without the blocked links.
-                int32 I = First;
+                int32 I = Corner;
                 while (I != INDEX_NONE)
                 {
                     const int32 J = Tree->Next[I];
-                    if (!Clear(World,Corners[I],J==INDEX_NONE ? To : Corners[J])) break;
+                    if (!Clear(World,Corners[I],J==INDEX_NONE ? To : Corners[J],true)) break;
                     I = J;
                 }
                 if (I == INDEX_NONE || Attempt>0)
                 {
-                    if (Distance) *Distance = I==INDEX_NONE ? Best : DBL_MAX;
-                    return First==INDEX_NONE || I!=INDEX_NONE ? From : Corners[First];
+                    if (I != INDEX_NONE || Best==DBL_MAX) return DBL_MAX;
+                    if (First) *First = Corner==INDEX_NONE ? To : Corners[Corner];
+                    return Best;
                 }
-                Local = PathsTo(World,To,true);
+                Local = PathsTo(World,To,Extra,bReverse,true);
                 Tree = &Local;
             }
         }
@@ -1624,17 +2041,17 @@ namespace OrcenRoutes
         return GetMap(World,bGallery).Corners;
     }
 
-    double WalkingDistance(UWorld* World, FVector From, FVector To, FVector* First = nullptr)
+    double WalkingDistance(UWorld* World, FVector From, FVector To, double Speed, FVector* First)
     {
-        if (!World || Clear(World,From,To))
+        if (First) *First = From;
+        if (!(Speed > 0.) || !FMath::IsFinite(Speed)) return DBL_MAX;
+        const double Direct = DirectCost(World,From,To,Speed);
+        if (!World || Direct <= FVector::Dist2D(From,To))
         {
             if (First) *First = To;
-            return FVector::Dist2D(From,To);
+            return Direct;
         }
-        double Distance;
-        const FVector Corner = GetMap(World,OrcenGallery::Contains(From)).Next(World,From,To,&Distance);
-        if (First) *First = Corner;
-        return Distance;
+        return GetMap(World,OrcenGallery::Contains(From)).BestWalk(World,From,To,Speed,Direct,First);
     }
 
     // A stationary target on a prayer desk or tomb may occupy the nearest
@@ -1680,13 +2097,13 @@ namespace OrcenGallery
         const bool bDescending = Contains(From);
         FPassage Best{0, DBL_MAX};
         if (!(Speed > 0.) || !FMath::IsFinite(Speed)) return Best;
-        for (const FCrossing& Crossing : Crossings)
+        for (const FCrossing& Crossing : Crossings())
         {
             if (!bAllowLadder && Crossing.IsLadder()) continue;
             const FVector Entry = bDescending ? Crossing.Top : Crossing.Foot;
             const FVector Exit = bDescending ? Crossing.Foot : Crossing.Top;
             FVector First;
-            const double In = OrcenRoutes::WalkingDistance(World,From,Entry,&First);
+            const double In = OrcenRoutes::WalkingDistance(World,From,Entry,Speed,&First);
             if (In == DBL_MAX) continue;
             // A report on a raised structure has a separate final climb.
             // Price the walk to its accessible edge, just as GoTowards does.
@@ -1700,7 +2117,7 @@ namespace OrcenGallery
                     if (!Foot.IsZero()) Approach = Foot;
                 }
             }
-            const double Out = OrcenRoutes::WalkingDistance(World,Approach,Exit);
+            const double Out = OrcenRoutes::WalkingDistance(World,Exit,Approach,Speed);
             if (Out == DBL_MAX) continue;
             double Seconds = ApproachSeconds(In,Speed,Crossing.IsLadder()) + Crossing.Seconds(Speed);
             if (Moving && In>0.)
@@ -1723,20 +2140,24 @@ namespace OrcenGallery
     {
         if (!(Speed > 0.) || !FMath::IsFinite(Speed)) return DBL_MAX;
         const int32 Here = StairSide(From), There = StairSide(To);
-        if (Here && Here == There) return StairSeconds(From,To,Speed)*Speed;
+        auto FlightTime = [Speed](int32 Id, FVector Start, FVector End)
+        {
+            if (const auto* F = OrcenStairs::Find(Id)) return F->Seconds(Start,End,Speed);
+            return StairSeconds(Start,End,Speed);
+        };
+        if (Here && Here == There) return FlightTime(Here,From,To)*Speed;
         if (Here || There)
         {
             // Continue the flight already underfoot. A goal on the treads
             // only needs the portion between its entrance and that tread.
             const FVector A = Here ? (Contains(To) ? StairTop(Here) : StairFoot(Here)) : From;
             const FVector B = There ? (Contains(From) ? StairTop(There) : StairFoot(There)) : To;
-            const double Walk = Here ? OrcenRoutes::WalkingDistance(World,B,A) :
-                OrcenRoutes::WalkingDistance(World,A,B);
+            const double Walk = OrcenRoutes::WalkingDistance(World,A,B,Speed);
             if (Walk == DBL_MAX) return DBL_MAX;
-            return (StairSeconds(From,A,Speed) + StairSeconds(B,To,Speed) +
+            return (FlightTime(Here,From,A) + FlightTime(There,B,To) +
                 (There ? ApproachSeconds(Walk,Speed,false) : Walk/Speed))*Speed;
         }
-        if (Contains(From)==Contains(To)) return OrcenRoutes::WalkingDistance(World,From,To);
+        if (Contains(From)==Contains(To)) return OrcenRoutes::WalkingDistance(World,From,To,Speed);
         return BestPassage(World,From,To,Speed,bAllowLadder).Distance;
     }
 
@@ -1791,7 +2212,7 @@ bool AOrcenFighter::GalleryRoute(FVector& Goal, float& Speed, bool& bTurn, float
     const FVector Mount = bUpper ? LadderTop() : LadderFoot();
     const double Distance = FVector::Dist(Pos, Mount);
     if (!ActivePassage) return false;
-    bTurn = true;
+    // A guard already facing a visible opponent has spent this tick's turn.
     if (ActivePassage == ViaLadder)
     {
         if (Distance < LadderApproachRadius) Speed = FMath::Min(Speed,LadderApproachSpeed);
@@ -1823,7 +2244,7 @@ bool AOrcenFighter::GalleryRoute(FVector& Goal, float& Speed, bool& bTurn, float
             if (bEntering)
             {
                 Goal = Mount + FVector(bUpper ? 0. : 20., Pos.Y < Mount.Y ? (bUpper ? -125. : -110.) : 135., 0);
-                Face(LadderFoot() - Pos, Dt);
+                if (bTurn) Face(LadderFoot() - Pos, Dt);
                 bTurn = false;
                 return false;
             }
@@ -1839,7 +2260,7 @@ bool AOrcenFighter::GalleryRoute(FVector& Goal, float& Speed, bool& bTurn, float
                 CommitClimb(Path);
                 return false;
             }
-            if (bUpper && bAlerted && !bHasContact)
+            if (bTurn && bUpper && bAlerted && !bHasContact)
             {
                 // A witness arriving along the rail should check the opening
                 // while the first grip is blocked. Aim at the ladder itself.
@@ -1852,6 +2273,24 @@ bool AOrcenFighter::GalleryRoute(FVector& Goal, float& Speed, bool& bTurn, float
     }
     const int32 Side = ActivePassage;
     const FVector Entrance = bUp ? StairFoot(Side) : StairTop(Side);
+    if (const auto* Flight = OrcenStairs::Find(Side))
+    {
+        // Enter from the floor, then steer a short distance ahead around
+        // the bends. A target partway up the same flight can reverse course.
+        const double Gap = FVector::Dist2D(Pos,Entrance);
+        const bool bAtMouth = Gap <= 65. ||
+            (Gap < StairLanding+10. && FVector::Dist2D(Pos,Flight->Point(Flight->Progress(Pos))) < 42.);
+        if (Here != Side && !bAtMouth)
+        {
+            Goal = Entrance;
+            if (Gap < StairApproachRadius) Speed = FMath::Min(Speed,StairApproachSpeed);
+            return false;
+        }
+        const FVector End = There == Side ? Goal : bUp ? Flight->Top : Flight->Foot;
+        Goal = Flight->Ahead(Pos,End,86.);
+        Speed = Flight->MoveSpeed(Pos,Goal,Speed);
+        return true;
+    }
     const double Along = Pos.X * Side;
     const bool bAligned = FMath::Abs(Pos.Y - Entrance.Y) < 52. &&
         (bUp ? Along <= StairStart && Along > StairStart-210. : Along >= StairEnd && Along < StairEnd+210.);
@@ -1892,7 +2331,6 @@ void AOrcenFighter::GoTowards(FVector Goal, float Dt, float Speed, bool bTurn)
         {
             Goal = Foot;
             if (FVector::Dist2D(Pos, Foot) < 210.) Speed = FMath::Min(Speed, 325.f);
-            bTurn = true;
         }
     }
     else if (!bFollowSurface && Goal.Z - Pos.Z > 45. && !IsAirborne())
@@ -1913,7 +2351,7 @@ void AOrcenFighter::GoTowards(FVector Goal, float Dt, float Speed, bool bTurn)
             if (Remaining < 25.)
             {
                 const FVector Dir = (Goal - Pos).GetSafeNormal2D();
-                Face(Dir,Dt);
+                if (bTurn) Face(Dir,Dt);
                 if (TryClimb(Dir))
                 {
                     ClimbFoot = ClimbReport = FVector::ZeroVector;
@@ -1949,32 +2387,55 @@ void AOrcenFighter::GoTowards(FVector Goal, float Dt, float Speed, bool bTurn)
         RoutePoint = Goal;
         RouteRefresh = 0.f;
     }
-    else if (RouteRefresh <= 0.f || FVector::Dist2D(Pos, RoutePoint) < 35. ||
-        !OrcenRoutes::Clear(GetWorld(),Pos,RoutePoint))
+    else if (RouteRefresh <= 0.f || FVector::Dist2D(Pos, RoutePoint) < OrcenRoutes::WaypointReach ||
+        Speed != RouteSpeed || OrcenTuning().CrouchSpeed != RouteCrouchSpeed ||
+        !OrcenRoutes::Clear(GetWorld(),Pos,RoutePoint,true))
     {
-        RoutePoint = OrcenRoutes::GetMap(GetWorld(),OrcenGallery::Contains(Pos)).Next(GetWorld(), Pos, Goal);
+        OrcenRoutes::WalkingDistance(GetWorld(),Pos,Goal,Speed,&RoutePoint);
+        RouteSpeed = Speed;
+        RouteCrouchSpeed = OrcenTuning().CrouchSpeed;
         RouteRefresh = .35f;
     }
     FVector Direction = (RoutePoint - Pos).GetSafeNormal2D();
+    // Compare progress along the flight. Across a bend two guards may
+    // be heading for one another even when their world headings agree.
+    bool bPassing = false;
+    if (bFollowSurface && ActivePassage && ActivePassage != OrcenGallery::ViaLadder)
+    {
+        const auto* Flight = OrcenStairs::Find(ActivePassage);
+        const double Width = Flight ? Flight->Width : 2.*OrcenGallery::StairHalf;
+        auto Progress = [&](FVector P) { return Flight ? Flight->Progress(P) : P.X*ActivePassage; };
+        auto StairCenter = [&](double U)
+        {
+            return Flight ? Flight->Point(U) : FVector(U*ActivePassage,OrcenGallery::StairY*ActivePassage,Pos.Z);
+        };
+        const double Here = Progress(Pos);
+        const double Along = FMath::Sign(Progress(RoutePoint)-Here);
+        for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
+        {
+            if (*It == this || !It->IsAlive() || It->ActivePassage != ActivePassage) continue;
+            const double Other = Progress(It->GetActorLocation());
+            const double Gap = Along*(Other-Here);
+            const double Clearance = GetSimpleCollisionRadius()+It->GetSimpleCollisionRadius();
+            if (Width <= 2.*Clearance || Gap < -Clearance || Gap > 2.*Width ||
+                Along*(Progress(It->RoutePoint)-Other) >= 0.) continue;
+            // Aim into the right half of the path until both shoulders
+            // have passed. Character movement still sweeps steps and rails.
+            const double Ahead = Here + Along*Width*.25;
+            const FVector Tangent = (StairCenter(Ahead+Along*20.)-StairCenter(Ahead-Along*20.)).GetSafeNormal2D();
+            const FVector Right = FVector::CrossProduct(FVector::UpVector,Tangent);
+            Direction = (StairCenter(Ahead) + Right*(Width*.25) - Pos).GetSafeNormal2D();
+            bPassing = true;
+            break;
+        }
+    }
     // Opposing guards each take their own right. Choosing the side solely by
     // lateral offset can send both into the same wall on converging routes.
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
     {
+        if (bPassing) break;
         if (*It == this || !It->Kind || !It->IsAlive()) continue;
         const FVector Gap = It->GetActorLocation() - Pos;
-        // A horizontal clearance sweep hits the next riser. On a shared
-        // flight, steer into separate lanes early and hold them until the
-        // capsules have passed. Walking still sweeps every step and rail.
-        if (bFollowSurface && FMath::Abs(ActivePassage) == 1 && It->ActivePassage == ActivePassage &&
-            FMath::Abs(Gap.X) < 420. && Direction.X*Gap.X > -80. &&
-            FMath::Abs(It->GetActorLocation().Y - OrcenGallery::StairY*ActivePassage) < OrcenGallery::StairHalf &&
-            Direction.X*(It->RoutePoint.X - It->GetActorLocation().X) < -20.)
-        {
-            const double Along = FMath::Sign(Direction.X);
-            const double Lane = OrcenGallery::StairY*ActivePassage + Along*52.;
-            Direction = FVector(Along*52., Lane - Pos.Y, 0.).GetSafeNormal();
-            break;
-        }
         const double Ahead = FVector::DotProduct(Direction, Gap);
         if (Ahead <= 0. || Ahead > 150. || Gap.Size2D() > 155. || FMath::Abs(Gap.Z) > 180.) continue;
         const FVector Right = FVector::CrossProduct(FVector::UpVector, Direction);
@@ -1990,9 +2451,17 @@ void AOrcenFighter::GoTowards(FVector Goal, float Dt, float Speed, bool bTurn)
         const FVector Adjusted = (Direction + Side).GetSafeNormal2D();
         // Probe the actual diagonal step. If there is no room, keep the clear
         // route rather than reversing the sidestep every other frame.
-        if (OrcenRoutes::Clear(GetWorld(), Pos, Pos + Adjusted * FMath::Min(Ahead, 85.)))
+        if (OrcenRoutes::Clear(GetWorld(), Pos, Pos + Adjusted * FMath::Min(Ahead, 85.), true))
             Direction = Adjusted;
     }
+    if (GetCharacterMovement()->IsMovingOnGround())
+    {
+        const FVector Ahead = Pos + Direction * FMath::Min(OrcenRoutes::DuckAhead, FVector::Dist2D(Pos, RoutePoint));
+        const bool bDuck = !bFollowSurface && !OrcenRoutes::Clear(GetWorld(), Pos, Ahead) &&
+            OrcenRoutes::Clear(GetWorld(), Pos, Ahead, true);
+        if (bDuck != bCrouchedStance) SetCrouchedStance(bDuck);
+    }
+    if (bCrouchedStance) Speed = FMath::Min(Speed, OrcenTuning().CrouchSpeed);
     if (bTurn) Face(Direction, Dt);
     GetCharacterMovement()->MaxWalkSpeed = Speed;
     AddMovementInput(Direction, 1.f, true);
@@ -2012,7 +2481,7 @@ namespace OrcenCombat
         {
             // Keep a near-vertical release on the near side of the target.
             Offset = FMath::Min(65., Gap.Size2D()*.5);
-            const FVector Hand = From + FVector(0,0,50);
+            const FVector Hand = From + FVector(0,0,CastingHeight(Caster));
             auto TryPoint = [&](FVector End)
             {
                 Aim = End-From;
@@ -2048,6 +2517,11 @@ void AOrcenFighter::UpdateEnemy(float Dt, AOrcenFighter* Player)
     CallCue = FMath::Max(0.f, CallCue - Dt);
     ChaseCall.Cooldown = FMath::Max(0.f, ChaseCall.Cooldown - Dt);
     const FOrcenTuning& T = OrcenTuning();
+    ON_SCOPE_EXIT
+    {
+        if (bCrouchedStance && Action == EOrcenAction::Idle && GetPendingMovementInputVector().IsNearlyZero())
+            SetCrouchedStance(false);
+    };
     const FVector ToPlayer = Player->GetActorLocation() - GetActorLocation();
     const double Range = ToPlayer.Size2D();
     const bool bAbove = Kind == 4 && (ToPlayer.Z > 180. || (Player->IsOnLadder() && ToPlayer.Z > 30.));
@@ -2068,11 +2542,8 @@ void AOrcenFighter::UpdateEnemy(float Dt, AOrcenFighter* Player)
     {
         // The ordinary ray can end below a parapet even with the upper head
         // exposed. Use a second, posture-dependent point just below the crown.
-        const double Speed = Player->GetVelocity().Size2D();
-        const double Walk = FMath::Lerp(78.,71.,FMath::Clamp(Speed/100.,0.,1.));
-        Highest = Player->bSprinting ? 63. :
-            FMath::Lerp(Walk,67.,FMath::Clamp((Speed-240.)/165.,0.,1.));
-        bGlimpse = !bClear && !GetWorld()->LineTraceTestByChannel(GetActorLocation()+FVector(0,0,50),
+        Highest = OrcenCombat::StandingCrown(*Player);
+        bGlimpse = !bClear && !GetWorld()->LineTraceTestByChannel(GetActorLocation()+FVector(0,0,OrcenCombat::EyeHeight(*this)),
             Player->GetActorLocation()+FVector(0,0,Highest),ECC_Visibility,OrcenCoverage::SightQuery(GetWorld()));
     }
     const bool bVisible = bClear || bGlimpse;
@@ -2095,7 +2566,6 @@ void AOrcenFighter::UpdateEnemy(float Dt, AOrcenFighter* Player)
             FMath::Abs(Sound.Z-GetActorLocation().Z)<210. &&
             HearsMovement(Sound, FVector::Dist2D(Sound,GetActorLocation()), T.HearingDistance));
     const bool bHeard = bFootsteps || bLadderNoise;
-    const FVector HeardFrom = bLadderNoise ? Sound-GetActorLocation() : ToPlayer;
 
     // Identification belongs to the observer, independent of party reports,
     // taking a hit or returning to patrol. An interrupted glimpse never counts.
@@ -2127,6 +2597,10 @@ void AOrcenFighter::UpdateEnemy(float Dt, AOrcenFighter* Player)
     }
 
     if (!IsPriest() && AdvanceSearchClock(Dt)) return;
+    // Only the leader has an inspection animation. A helper coming out
+    // of its own melee stays on guard for the same time while searching.
+    if (bSearching && !bInspecting && Action == EOrcenAction::Idle && MeleeInspectionLeft > 0.f)
+        MeleeInspectionLeft = FMath::Max(0.f,MeleeInspectionLeft-Dt);
     if (bSearching && !IsPriest() && !bRecognizedPlayer)
         ObserveGlimpse(Dt, bVisible ? Player : nullptr);
     // A busy or distracted guard can recognize a fallen ally without
@@ -2134,17 +2608,40 @@ void AOrcenFighter::UpdateEnemy(float Dt, AOrcenFighter* Player)
     const bool bInParty = Party.IsValid();
     NoticeBody(Player, !bInParty && (Action != EOrcenAction::Idle || bVisible || IsListening()));
 
+    // Keep one close footfall through a committed action. Allow a half
+    // turn of free facing and the next sight check, even if the party has
+    // reached the report and started searching. Never delay its deadline.
+    if (IsClimbing() || bLadderNoise) CombatStep = {};
+    else if (!bVisible && !IsPriest() && !IsListening())
+    {
+        if (bFootsteps && (bAlerted || CombatStep.DegreesLeft > 0.f) &&
+            Range <= T.HearingDistance*.5f && !Player->IsClimbing() && HasMeleePath(Player))
+        {
+            CombatStep.Point = Player->GetActorLocation();
+            CombatStep.DegreesLeft = 180.f;
+        }
+        else
+        {
+            if (CombatStep.DegreesLeft <= 0.f || bFootsteps) CombatStep.Point.Reset();
+            if (Action == EOrcenAction::Idle)
+                CombatStep.DegreesLeft = FMath::Max(0.f,CombatStep.DegreesLeft - T.CombatTurnRate*Dt);
+        }
+    }
+
     // Sound can turn the listener. The next visual check still needs
     // the ordinary cone and a clear ray before the report can change.
-    const bool bTurnToSound = bHeard && !bVisible && (bAlerted || bSearching) &&
+    const bool bCheckingStep = CombatStep.Point.IsSet();
+    const bool bTurnToSound = (bHeard || bCheckingStep) && !bVisible && (bAlerted || bSearching) &&
         Action == EOrcenAction::Idle && !IsListening();
     const FRotator BeforeTurn = GetActorRotation();
+    const FVector HeardFrom = bLadderNoise ? Sound : bCheckingStep ? *CombatStep.Point : Player->GetActorLocation();
+    const float SoundTurnRate = bCheckingStep ? T.CombatTurnRate : GuardFacingRate();
     ON_SCOPE_EXIT
     {
         if (bTurnToSound && Action == EOrcenAction::Idle)
         {
-            const FRotator Heard(0.,HeardFrom.Rotation().Yaw,0.);
-            const FRotator Turn = FMath::RInterpConstantTo(BeforeTurn,Heard,Dt,OrcenCombat::GuardTurnRate);
+            const FRotator Heard(0.,(HeardFrom-GetActorLocation()).Rotation().Yaw,0.);
+            const FRotator Turn = FMath::RInterpConstantTo(BeforeTurn,Heard,Dt,SoundTurnRate);
             // Continue a scan from the new heading when the noise stops.
             if (bScanning) ScanYaw += FMath::FindDeltaAngleDegrees(GetActorRotation().Yaw,Turn.Yaw);
             SetActorRotation(Turn);
@@ -2206,10 +2703,10 @@ void AOrcenFighter::UpdateEnemy(float Dt, AOrcenFighter* Player)
         {
             Face(ToPlayer, Dt);
             const bool bAimed = bOverhead || OrcenCombat::WithinArc(GetActorForwardVector(), ToPlayer, 22.f);
-            if (!bAbove && Range < 300. && !Player->IsOnLadder())
+            if (!bAbove && Range < 300. && !Player->IsOnLadder() && !Player->IsUnderLowCover())
                 GoTowards(GetActorLocation() - ToPlayer.GetSafeNormal2D() * 220., Dt, 190.f, false);
             else if (!bAbove && (Range > 900. || (!bClear && !bLow)))
-                GoTowards(ApproachPoint, Dt, T.Enemies[3].PursuitSpeed);
+                GoTowards(ApproachPoint, Dt, T.Enemies[3].PursuitSpeed, false);
             else if (bAimed && BoltTime <= 0.f)
             {
                 // Closing to the usual 900 cm can put the caster under the
@@ -2223,7 +2720,7 @@ void AOrcenFighter::UpdateEnemy(float Dt, AOrcenFighter* Player)
                     BoltAimDistance = Shot.Distance;
                 }
                 else if (!Shot.bAllyInWay)
-                    GoTowards(ApproachPoint, Dt, T.Enemies[3].PursuitSpeed);
+                    GoTowards(ApproachPoint, Dt, T.Enemies[3].PursuitSpeed, false);
                 else if (GetCharacterMovement()->IsMovingOnGround())
                 {
                     // Never step blind toward a drop. Check floor support
@@ -2267,7 +2764,8 @@ void AOrcenFighter::UpdateEnemy(float Dt, AOrcenFighter* Player)
             RecordSearchCoverage(Dt);
             return;
         }
-        UpdateSweep(Dt);
+        AskBystander(Player);
+        if (bFanningOut) UpdateSweep(Dt);
         return;
     }
     if (Home.Equals(PatrolEnd, 1.))
@@ -2323,7 +2821,8 @@ void AOrcenFighter::StepMagic(float Dt)
     if (IsWindup())
     {
         const float Fraction = ActionProgress();
-        Orb->SetRelativeLocation(FMath::Lerp(FVector(35,30,84), FVector(BoltOffset,8,50), FMath::Clamp((Fraction - .75f) * 4.f, 0.f, 1.f)));
+        const double Height = OrcenCombat::CastingHeight(*this);
+        Orb->SetRelativeLocation(FMath::Lerp(FVector(35,30,Height+34.), FVector(BoltOffset,8,Height), FMath::Clamp((Fraction - .75f) * 4.f, 0.f, 1.f)));
         Orb->SetWorldScale3D(FVector(.07 + .24 * Fraction));
     }
     const bool bGlowing = IsWindup() || BoltTime > 0.f;
@@ -2356,7 +2855,7 @@ void AOrcenFighter::DebugSightOutline() const
     // it. A single trace to the end of each ray would miss those gaps.
     auto Visible = [&](const FVector& Point)
     {
-        return OrcenCoverage::OpenView(World, Pos, Project(Point), Params);
+        return OrcenCoverage::OpenView(World, Pos, Project(Point), Params, OrcenCombat::EyeHeight(*this));
     };
     auto TraceEdge = [&](int32 Steps, auto PointAt)
     {
@@ -2419,39 +2918,81 @@ void AOrcenFighter::DebugSightOutline() const
     }
 }
 
-// Intersect the party's search sphere with the actual walking surfaces.
-// A single circle at the report height would float across the stairwell
-// and imply the same horizontal reach on both floors.
-static void DrawSearchBoundary(UWorld* World, FVector Center, double Radius)
+// Trace the search area's intersection with both walking surfaces.
+static void DrawSearchBoundary(UWorld* World, const OrcenCoverage::FSearchArea& Area, double Radius)
 {
     using namespace OrcenGallery;
     const FColor Edge(185,106,52);
-    auto DrawSlice = [&](double Height)
+    const FVector FloorOffset(0.,0.,93.);
+    constexpr double Step = 40.;
+    FBox Bounds(Area.Origin, Area.Origin);
+    for (const FVector& Direction : Area.Directions)
     {
-        const double Square = Radius*Radius - FMath::Square(Height + 98. - Center.Z);
-        if (Square <= 0.) return;
-        const double Reach = FMath::Sqrt(Square);
-        const int32 Steps = FMath::Max(48, FMath::CeilToInt(2.*UE_DOUBLE_PI*Reach/30.));
-        FVector Previous = FVector::ZeroVector;
-        bool bPrevious = false;
-        for (int32 I = 0; I <= Steps; ++I)
+        Bounds += Area.Exit;
+        Bounds += Area.Exit + Direction * Area.Extension(Radius);
+    }
+    Bounds = Bounds.ExpandBy(Radius + Step);
+    const double MinX = FMath::Max(-OuterX, Bounds.Min.X), MaxX = FMath::Min(OuterX, Bounds.Max.X);
+    const double MinY = FMath::Max(-OuterY, Bounds.Min.Y), MaxY = FMath::Min(OuterY, Bounds.Max.Y);
+    const int32 Columns = FMath::CeilToInt((MaxX - MinX) / Step) + 1;
+    const int32 Rows = FMath::CeilToInt((MaxY - MinY) / Step) + 1;
+    if (Columns < 2 || Rows < 2) return;
+
+    struct FSample { FVector Point; bool bInside; };
+    for (const bool bGallery : {false, true})
+    {
+        auto Sample = [&](FVector Point)
         {
-            const double Angle = 2.*UE_DOUBLE_PI*I/Steps;
-            const FVector Point(Center.X + Reach*FMath::Cos(Angle), Center.Y + Reach*FMath::Sin(Angle), Height+98.);
-            const bool bSupported = (Height == DeckZ && Contains(Point)) ||
-                (FMath::Abs(Point.X) <= OuterX-40. && FMath::Abs(Point.Y) <= 1660. &&
-                    OrcenDais::Height(Point) + StairHeight(Point) == Height);
-            const FVector Mark = Point - FVector(0.,0.,93.);
-            if (bSupported && bPrevious) DrawDebugLine(World, Previous, Mark, Edge);
-            Previous = Mark;
-            bPrevious = bSupported;
+            Point.Z = 98. + (bGallery ? DeckZ : OrcenDais::Height(Point) + StairHeight(Point));
+            return FSample{Point, Area.Contains(Point, Radius)};
+        };
+        auto Supported = [&](const FVector& Point)
+        {
+            return bGallery ? Contains(Point) :
+                FMath::Abs(Point.X) <= OuterX-40. && FMath::Abs(Point.Y) <= 1660.;
+        };
+        auto DrawContour = [&](const FSample& Odd, const FSample& A, const FSample& B)
+        {
+            auto Crossing = [&](FSample Other)
+            {
+                FSample Start = Odd;
+                for (int32 I = 0; I < 4; ++I)
+                {
+                    const FSample Mid = Sample((Start.Point + Other.Point) * .5);
+                    if (Mid.bInside == Start.bInside) Start = Mid;
+                    else Other = Mid;
+                }
+                return Sample((Start.Point + Other.Point) * .5).Point;
+            };
+            const FVector From = Crossing(A), To = Crossing(B);
+            if (FMath::Abs(From.Z - To.Z) <= 45. && Supported(From) && Supported(To))
+                DrawDebugLine(World, From - FloorOffset, To - FloorOffset, Edge);
+        };
+        auto DrawTriangle = [&](const FSample& A, const FSample& B, const FSample& C)
+        {
+            if (A.bInside != B.bInside)
+            {
+                if (A.bInside == C.bInside) DrawContour(B,A,C);
+                else DrawContour(A,B,C);
+            }
+            else if (A.bInside != C.bInside) DrawContour(C,A,B);
+        };
+        TArray<FSample> Previous, Current;
+        Previous.SetNumUninitialized(Columns);
+        Current.SetNumUninitialized(Columns);
+        for (int32 Y = 0; Y < Rows; ++Y)
+        {
+            for (int32 X = 0; X < Columns; ++X)
+                Current[X] = Sample(FVector(MinX + X * Step, MinY + Y * Step, 0.));
+            if (Y > 0)
+                for (int32 X = 1; X < Columns; ++X)
+                {
+                    DrawTriangle(Previous[X-1], Previous[X], Current[X-1]);
+                    DrawTriangle(Current[X], Current[X-1], Previous[X]);
+                }
+            Swap(Previous, Current);
         }
-    };
-    DrawSlice(0.);
-    for (double Height = Riser; Height <= DeckZ; Height += Riser) DrawSlice(Height);
-    // The dais also has two fractional courses between its regular steps.
-    DrawSlice(75.);
-    DrawSlice(97.5);
+    }
 }
 
 void AOrcenFighter::DebugRender() const
@@ -2459,7 +3000,7 @@ void AOrcenFighter::DebugRender() const
     const FVector Pos = GetActorLocation();
     const FVector Forward = GetActorForwardVector();
     const FOrcenTuning& T = OrcenTuning();
-    if (T.ShowVisionCones() && Kind)
+    if (T.ShowVisionCones() && IsGuard())
     {
         if (DebugCallUntil > GetWorld()->GetTimeSeconds())
             DrawDebugDirectionalArrow(GetWorld(),DebugCallFrom,DebugCallTo,50.f,FColor::Magenta,false,0.f,0,4.f);
@@ -2493,7 +3034,7 @@ void AOrcenFighter::DebugRender() const
             if (!Party || IsSearchLeader() || (bAlerted && !bHasContact))
             {
                 Ring(LastKnown, 23., 16, FColor::Orange);
-                if (bFanningOut) DrawSearchBoundary(GetWorld(), LastKnown, SearchLimit);
+                if (bFanningOut) DrawSearchBoundary(GetWorld(), SearchArea(), CoverageRadius());
             }
             if (bFanningOut)
             {
@@ -2506,12 +3047,12 @@ void AOrcenFighter::DebugRender() const
                 const bool bChecking = Glimpse.Remaining > 0.f;
                 const FVector Via = !bChecking && !bScanning && !SearchVia.IsZero() ? SearchVia : Goal;
                 const FVector Next = RouteRefresh > 0.f || ActivePassage ? RoutePoint : Via;
-                if ((!bScanning || bChecking) && FVector::Dist(Pos, Next) > 20. && OrcenRoutes::Clear(GetWorld(), Pos, Next))
+                if ((!bScanning || bChecking) && FVector::Dist(Pos, Next) > 20. && OrcenRoutes::Clear(GetWorld(), Pos, Next, true))
                     DrawDebugDirectionalArrow(GetWorld(), Ground(Pos), Ground(Next), FMath::Square(12.f),
                         Route, false, 0.f, 0, 2.5f);
-                if (!Next.Equals(Via) && OrcenRoutes::Clear(GetWorld(), Next, Via))
+                if (!Next.Equals(Via) && OrcenRoutes::Clear(GetWorld(), Next, Via, true))
                     DrawDebugLine(GetWorld(), Ground(Next), Ground(Via), Route);
-                if (!Via.Equals(Goal) && OrcenRoutes::Clear(GetWorld(), Via, Goal))
+                if (!Via.Equals(Goal) && OrcenRoutes::Clear(GetWorld(), Via, Goal, true))
                     DrawDebugLine(GetWorld(), Ground(Via), Ground(Goal), Route);
                 if (bChecking || (bFanningOut && !bInspecting)) Ring(Goal, 17., 12, Route);
             }

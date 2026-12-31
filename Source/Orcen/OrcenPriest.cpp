@@ -26,7 +26,7 @@ AOrcenFighter* AOrcenFighter::HealNearby(float Dt)
         for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
         {
             AOrcenFighter* Guard = *It;
-            if (!Guard->Kind || Guard->IsPriest() || !Guard->IsAlive() || Guard->IsHeld()) continue;
+            if (!Guard->IsGuard() || Guard->IsPriest() || !Guard->IsAlive() || Guard->IsHeld()) continue;
             const float Distance = GetDistanceTo(Guard);
             if (Distance > FMath::Max(T.PriestHealRange,T.PriestAidRange) ||
                 Guard->HP >= Guard->MaxHP || !HasSight(Guard)) continue;
@@ -65,7 +65,7 @@ void AOrcenFighter::BeginRally()
     const double Now = GetWorld()->GetTimeSeconds();
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
     {
-        if (!It->Kind || It->IsPriest() || HasSeenBody(*It)) continue;
+        if (!It->IsGuard() || It->IsPriest() || HasSeenBody(*It)) continue;
         auto AddPost = [&](FVector Location, FVector Opposite)
         {
             const auto* Old = Previous.FindByPredicate([&](const FOrcenGuardPost& Post)
@@ -363,7 +363,7 @@ void AOrcenFighter::UpdatePriest(float Dt, AOrcenFighter* Player)
         for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
         {
             AOrcenFighter* Guard = *It;
-            if (!Guard->IsAlive() || Guard->IsHeld() || Guard->Party != Incident) continue;
+            if (!Guard->IsGuard() || !Guard->IsAlive() || Guard->IsHeld() || Guard->Party != Incident) continue;
             if (Guard != PriestProtector() && GetDistanceTo(Guard) > OrcenTuning().AlertRadius) continue;
             if (Guard->bSearching && Guard->IsSearchLeader()) { Best = Guard; break; }
             if (bContested && (Guard->IsOnLadder() || FVector::Dist(Guard->GetActorLocation(),Mount) < 350.) &&
@@ -393,6 +393,7 @@ void AOrcenFighter::UpdatePriest(float Dt, AOrcenFighter* Player)
     }
     bSearching = Best && Best->bSearching && !bHasContact;
     bAlerted = !bSearching && (Best || bHasContact || (SeekingGuards() && !Priest.bBodyRally));
+    if (bSearching) RecordSearchCoverage(Dt);
     if (Action != EOrcenAction::Idle || IsListening()) return;
 
     const float Speed = OrcenTuning().Enemies[4].PursuitSpeed;

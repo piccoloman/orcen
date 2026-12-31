@@ -33,8 +33,10 @@ AActor* AOrcenGameMode::ChoosePlayerStart_Implementation(AController* Player)
 
 const TCHAR* AOrcenGameMode::KindName(int32 Kind)
 {
-    static const TCHAR* Types[] = {TEXT("PLAYER"),TEXT("SENTRY"),TEXT("ACOLYTE"),TEXT("HEAVY"),TEXT("CASTER"),TEXT("PRIEST")};
-    return Types[Kind];
+    static const TCHAR* Types[] = {TEXT("PLAYER"),TEXT("SENTRY"),TEXT("ACOLYTE"),TEXT("HEAVY"),TEXT("CASTER"),
+        TEXT("PRIEST"),TEXT("CRIMINAL"),TEXT("WITNESS"),TEXT("COLLABORATOR")};
+    static_assert(UE_ARRAY_COUNT(Types) == MaxRosterKind+1);
+    return Kind >= 0 && Kind <= MaxRosterKind ? Types[Kind] : TEXT("UNKNOWN");
 }
 
 void AOrcenGameMode::RegisterEnemy(AOrcenFighter& Enemy)
@@ -57,12 +59,28 @@ void AOrcenGameMode::RegisterEnemy(AOrcenFighter& Enemy)
         Id = NextGuardId++;
     }
     Registered.Add(Id,&Enemy);
-    FString Label = KindName(Enemy.Kind);
-    const int32 Order = ++KindCounts.FindOrAdd(Enemy.Kind);
+    const int32 Kind = Enemy.RosterKind();
+    FString Label = KindName(Kind);
+    const int32 Order = ++KindCounts.FindOrAdd(Kind);
     static const TCHAR* Suffix[] = {TEXT(""),TEXT(""),TEXT(" II"),TEXT(" III"),TEXT(" IV"),TEXT(" V"),
         TEXT(" VI"),TEXT(" VII"),TEXT(" VIII"),TEXT(" IX"),TEXT(" X")};
     Label += Order < UE_ARRAY_COUNT(Suffix) ? FString(Suffix[Order]) : FString::Printf(TEXT(" %d"),Order);
     Names.Add(Id,MoveTemp(Label));
+}
+
+TConstArrayView<FOrcenGuardSpawn> AOrcenGameMode::DefaultBystanderRoster() const
+{
+    if (bReplaceRoster || FParse::Param(FCommandLine::Get(),TEXT("OrcenDemoRoster"))) return {};
+    using namespace OrcenGallery;
+    static const FOrcenGuardSpawn Bystanders[] =
+    {
+        {6, {-950,-1460,GalleryStandOffset}, 90},
+        // Watch the caster's back from beside the chapel's center aisle.
+        {7, {1660,245,GalleryStandOffset}, -135},
+        // The west side of the upper gallery overlooks the ladder exit.
+        {8, {-OuterX+90.,LadderY-225.,DeckZ+GalleryStandOffset}, 5}
+    };
+    return Bystanders;
 }
 
 void AOrcenGameMode::BeginPlay()
@@ -81,21 +99,24 @@ void AOrcenGameMode::BeginPlay()
         {5, {390,-645,100}, 180}
     };
     const bool bFixture = FParse::Param(FCommandLine::Get(),TEXT("OrcenDemoRoster"));
-    auto Spawn = [this](const FOrcenGuardSpawn& Guard)
+    auto Spawn = [this](const FOrcenGuardSpawn& Entry)
     {
-        ++ExpectedGuards;
-        if (Guard.Kind<1 || Guard.Kind>UE_ARRAY_COUNT(OrcenTuning().Enemies) ||
-            Guard.Start.ContainsNaN() || Guard.PatrolOffset.ContainsNaN() || !FMath::IsFinite(Guard.Yaw))
+        if (Entry.Kind<1 || Entry.Kind>MaxRosterKind || Entry.Start.ContainsNaN() ||
+            Entry.PatrolOffset.ContainsNaN() || !FMath::IsFinite(Entry.Yaw))
         {
-            UE_LOG(LogTemp,Error,TEXT("Orcen invalid roster entry %d (kind %d)"),ExpectedGuards,Guard.Kind);
+            UE_LOG(LogTemp,Error,TEXT("Orcen invalid roster entry (kind %d)"),Entry.Kind);
             return;
         }
-        auto* Enemy = GetWorld()->SpawnActor<AOrcenFighter>(Guard.Start,FRotator(0,Guard.Yaw,0));
-        if (Enemy) Enemy->InitializeEnemy(Guard.Kind,Guard.PatrolOffset);
-        else UE_LOG(LogTemp,Error,TEXT("Orcen could not spawn guard %d at %s"),ExpectedGuards,*Guard.Start.ToString());
+        if (auto* Fighter = GetWorld()->SpawnActor<AOrcenFighter>(Entry.Start,FRotator(0,Entry.Yaw,0)))
+        {
+            Fighter->InitializeEnemy(Entry.Kind,Entry.PatrolOffset);
+            ExpectedGuards += Fighter->IsGuard();
+        }
+        else UE_LOG(LogTemp,Error,TEXT("Orcen could not spawn %s at %s"),KindName(Entry.Kind),*Entry.Start.ToString());
     };
     if (bFixture || !bReplaceRoster) for (const auto& Guard : Abbey) Spawn(Guard);
-    if (!bFixture) for (const auto& Guard : Roster) Spawn(Guard);
+    if (!bFixture) for (const auto& Entry : Roster) Spawn(Entry);
+    for (const auto& Bystander : DefaultBystanderRoster()) Spawn(Bystander);
     OrcenRecorder::Encounter(GetWorld());
     UE_LOG(LogTemp, Display, TEXT("Orcen | Abbey courtyard encounter started"));
 #if !UE_BUILD_SHIPPING

@@ -4,6 +4,7 @@
 #include "OrcenArena.h"
 #include "OrcenRecorder.h"
 #include "Components/AudioComponent.h"
+#include "Components/BoxComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -33,10 +34,17 @@ void AOrcenFighter::RunTraversalTest()
     static int32 Keyboard=0;
     static bool bForward=false, bReverse=false, bStill=true;
     static TWeakObjectPtr<AOrcenFighter> Guard, Patrol, Caster, Listener;
+    static TWeakObjectPtr<AActor> StairObstruction;
     static bool bQuietDescent=false, bQuiet=true, bRungAudio=false, bExitAudio=false;
     const bool bCheckAudio=FParse::Param(FCommandLine::Get(),TEXT("OrcenCheckAudio"));
     const double Now=GetWorld()->GetTimeSeconds();
     if (Now<.25) return;
+    const bool bStairVault=Trial>=9;
+    const bool bSpiralVault=Trial==11;
+    const bool bEndVault=Trial==12;
+    const bool bStairTakeoff=Trial>=13;
+    const bool bLastTrial=Trial==16;
+    const int32 StairFlight=Trial==16 ? 4 : bSpiralVault || Trial==15 ? 3 : Trial==10 || Trial==14 ? 1 : -1;
     auto* PC=CastChecked<APlayerController>(GetController());
     auto Check=[](bool Pass,const TCHAR* Message)
     {
@@ -143,7 +151,7 @@ void AOrcenFighter::RunTraversalTest()
             Tap(EKeys::C);
         }
         if (Trial==2) Place({-InnerX-79.,0,DeckZ+98.15},0.);
-        if (Trial==3) Place({1200.,InnerY+79.,DeckZ+98.15},-90.);
+        if (Trial==3) Place({730.,InnerY+79.,DeckZ+98.15},-90.);
         if (Trial==5 || Trial==6)
         {
             const FVector Lower(-900.,0.,98.15), Upper(-InnerX-68.,0.,DeckZ+98.15);
@@ -168,6 +176,37 @@ void AOrcenFighter::RunTraversalTest()
             Patrol->SetActorRotation(Patrol->HomeFacing);
             Patrol->SetActorTickEnabled(true);
         }
+        if (bStairTakeoff)
+        {
+            const double RailGap=Trial==13 ? StairHalf : 56.;
+            FVector Facing(0.,-StairFlight,0.);
+            FVector Pose((StairStart+12.*Tread+10.)*StairFlight,(StairY-StairHalf+RailGap)*StairFlight,0.);
+            if (StairFlight==3 || StairFlight==4)
+            {
+                const auto* Flight=OrcenStairs::Find(StairFlight);
+                if (!Flight) { Check(false,TEXT("curved stair flight present")); Finish(); return; }
+                // The spiral opens toward the courtyard here. The lower
+                // leg of the turning stairs clears the tomb on its south side.
+                const auto& Step=Flight->Steps[Flight->bSpiral ? 10 : 6];
+                Pose=FMath::Lerp(Step.Start,Step.End,.25);
+                Facing=Flight->bSpiral ? (Pose-Flight->Center).GetSafeNormal2D() : FVector(0.,-1.,0.);
+                Pose+=Facing*(Flight->Width*.5-RailGap);
+            }
+            Pose.Z=StairHeight(Pose)+GalleryStandOffset+35.;
+            Place(Pose,Facing.Rotation().Yaw);
+            GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+        }
+        else if (bEndVault) Place({723.01,-1559.907,DeckZ+GalleryStandOffset},176.11);
+        else if (bSpiralVault) Place({1200.,InnerY+79.,DeckZ+GalleryStandOffset},-90.);
+        else if (bStairVault)
+        {
+            // The final Ready frame in the failed gallery vault capture.
+            const double Mirror=Trial==9 ? 0. : 180.;
+            Place({-361.411*StairFlight,1738.005*StairFlight,DeckZ+GalleryStandOffset},74.4+Mirror);
+            PC->SetControlRotation(FRotator(-4.67,164.4+Mirror,0.));
+            if (bCrouchedStance) Tap(EKeys::C);
+        }
+        if (bStairVault) bSafe=true;
         Start=Now;
         Last=GetActorLocation();
         bPressed=bStarted=bFell=false;
@@ -210,8 +249,8 @@ void AOrcenFighter::RunTraversalTest()
         Start=-1.;
         return;
     }
-    const M Expected = Trial==1 ? M::LadderDown : Trial==2 || Trial==3 ? M::Vault : M::LadderUp;
-    if (Age>15. || Now>55.)
+    const M Expected = Trial==1 ? M::LadderDown : Trial==2 || Trial==3 || bStairVault ? M::Vault : M::LadderUp;
+    if (Age>15. || (!bStairVault && Now>55.))
     {
         UE_LOG(LogTemp,Display,TEXT("Traversal trial %d stopped at %s"),Trial,*Pos.ToString());
         Check(false,TEXT("completed in time"));
@@ -220,7 +259,79 @@ void AOrcenFighter::RunTraversalTest()
     }
     if (!bPressed)
     {
+        if (Trial==14 && Age>.32) Drive(1.f);
+        if (Trial==15 && Age>.32 && !bCrouchedStance) Tap(EKeys::C);
         if (Age<.45) return;
+        if (bStairTakeoff)
+        {
+            if (Trial==14) Drive(0.f);
+            Goal=ClimbTarget();
+            const bool bTakeoff=GetCharacterMovement()->IsMovingOnGround() && StairSide(Pos)==StairFlight &&
+                Pos.Z>GalleryStandOffset+5. && Pos.Z<DeckZ+GalleryStandOffset &&
+                AvailableTraversal()==M::Vault && !StairSide(Goal) &&
+                FMath::IsNearlyEqual(Goal.Z,GalleryStandOffset,3.);
+            Check(bTakeoff,StairFlight==3 ? TEXT("spiral tread offers a vault to the courtyard") :
+                StairFlight==4 ? TEXT("turning stair tread offers a vault to the courtyard") :
+                StairFlight<0 ? TEXT("south stair tread offers a vault to the courtyard") :
+                TEXT("north stair tread offers a vault to the courtyard"));
+            if (!bTakeoff)
+            {
+                UE_LOG(LogTemp,Display,TEXT("Stair trial %d from %s expected %s"),Trial,*Pos.ToString(),*Goal.ToString());
+                if (bLastTrial) Finish();
+                else { ++Trial; Start=-1.; }
+                return;
+            }
+            Last=Pos;
+        }
+        else if (bStairVault && Stage==EStage::Mount)
+        {
+            Goal=ClimbTarget();
+            const bool bTread=AvailableTraversal()==M::Vault && StairSide(Goal)==StairFlight &&
+                Goal.Z>GalleryStandOffset+5. && Goal.Z<DeckZ+GalleryStandOffset &&
+                FMath::IsNearlyEqual(Goal.Z,StairHeight(Goal)+GalleryStandOffset,GetCharacterMovement()->MaxStepHeight);
+            Check(bTread,bEndVault ? TEXT("the end rail offers a vault onto the lower steps") :
+                bSpiralVault ? TEXT("gallery position offers a vault onto a spiral stair tread") :
+                Trial==9 ? TEXT("capture position offers a vault onto a south stair tread") :
+                TEXT("mirrored position offers a vault onto a north stair tread"));
+            if (!bTread)
+            {
+                ++Trial;
+                Start=-1.;
+                return;
+            }
+        }
+        if ((Trial==9 || Trial==10) && Stage==EStage::Mount)
+        {
+            // Cover the landing zone on the first flight and the clearance
+            // directly above the rail on the opposite flight.
+            const bool bLanding=Trial==9;
+            const FVector Center=bLanding ? FVector(Goal.X,StairY*StairFlight,Goal.Z) :
+                FVector(Goal.X,(StairY+StairHalf+RailWidth*.5)*StairFlight,DeckZ+RailHeight+95.);
+            auto* Blocker=GetWorld()->SpawnActor<AActor>();
+            auto* Box=NewObject<UBoxComponent>(Blocker);
+            Blocker->SetRootComponent(Box);
+            Box->SetBoxExtent(bLanding ? FVector(45.,StairHalf,40.) : FVector(45.,12.,24.));
+            Box->SetCollisionResponseToAllChannels(ECR_Ignore);
+            Box->SetCollisionResponseToChannel(ECC_Pawn,ECR_Block);
+            Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+            Box->SetWorldLocation(Center);
+            Box->RegisterComponent();
+            StairObstruction=Blocker;
+            Check(!CanClimb(),bLanding ? TEXT("an obstructed stair landing suppresses the vault prompt") :
+                TEXT("an obstructed rail arc suppresses the vault prompt"));
+            Tap(Trial==9 ? EKeys::SpaceBar : EKeys::Gamepad_FaceButton_Bottom);
+            Stage=EStage::Blocked;
+            Since=Now;
+            return;
+        }
+        if (bStairVault && Stage==EStage::Blocked)
+        {
+            bSafe &= Action==EOrcenAction::Idle && GetCharacterMovement()->IsMovingOnGround() && Pos.Equals(Last,3.);
+            if (Now-Since<.20) return;
+            Check(bSafe,TEXT("vault input with a blocked route leaves the player on the gallery"));
+            StairObstruction->Destroy();
+            Stage=EStage::Clear;
+        }
         Check(AvailableTraversal()==Expected,TEXT("context matches the nearby geometry"));
         Goal=ClimbTarget();
         if (!Trial)
@@ -271,7 +382,9 @@ void AOrcenFighter::RunTraversalTest()
             Check(bQuiet && Pos.Equals(LadderFoot(),2.) && !Listener->bSearching &&
                 !Guard->bHasContact && !Guard->IsCheckingLadderSound(),
                 TEXT("crouched descent and step onto the courtyard are silent even at close range"));
-            Listener->Destroy();
+            // Leave one inactive guard alive so the later controller
+            // presses still mean vault rather than restart the encounter.
+            Listener->SetActorLocation({2200.,0.,98.15});
             Tap(EKeys::C);
             ExitTime=Now;
             return;
@@ -383,7 +496,8 @@ void AOrcenFighter::RunTraversalTest()
         {
             Check(!Patrol->IsAlive() && !Patrol->bRecognizedPlayer,
                 TEXT("the unmodified moving sentry can be ambushed from the ladder"));
-            Finish();
+            ++Trial;
+            Start=-1.;
         }
         return;
     }
@@ -392,6 +506,12 @@ void AOrcenFighter::RunTraversalTest()
     Last=Pos;
     if (IsClimbing())
     {
+        if (bStairTakeoff && !bStarted)
+        {
+            const double TreadZ=StairHeight(ClimbPath.Start);
+            Check(ClimbEdge().Z>=TreadZ+OrcenCover::ObstacleHeight-3.,
+                TEXT("vault climbs over the full-height stair cover"));
+        }
         bStarted=true;
         bSafe &= Traversal()==Expected && !CanClimb() && !IsInvulnerable() && Stamina==MaxStamina;
         if (Expected==M::Vault) return;
@@ -680,7 +800,23 @@ void AOrcenFighter::RunTraversalTest()
         Start=-1.;
         return;
     }
-    if (Expected==M::Vault)
+    if (bStairTakeoff)
+    {
+        if (Trial==15) Check(bCrouchedStance,TEXT("a crouched vault from the spiral stays quiet on landing"));
+        Check(bFell && GetCharacterMovement()->IsMovingOnGround() && Pos.Equals(Goal,10.) &&
+            !StairSide(Pos) && FMath::IsNearlyEqual(Pos.Z,GalleryStandOffset,3.),
+            TEXT("vault from a stair tread lands on the courtyard floor"));
+        Check(bSafe && Now-Since<2.,TEXT("vault from a tread preserves continuous vulnerable movement and the vault timing"));
+        if (bLastTrial) { Finish(); return; }
+    }
+    else if (bStairVault)
+    {
+        Check(bFell && GetCharacterMovement()->IsMovingOnGround() && Pos.Equals(Goal,10.) &&
+            StairSide(Pos)==StairFlight && Pos.Z>GalleryStandOffset+5.,
+            TEXT("vault lands on the selected stair tread"));
+        Check(bSafe && Now-Since<2.,TEXT("stair vault preserves continuous vulnerable movement and the vault timing"));
+    }
+    else if (Expected==M::Vault)
         Check(bFell && Pos.Equals(Goal,10.) && !Contains(Pos),TEXT("rail vault releases into a real courtyard landing"));
     else
         Check(!bFell && Pos.Equals(Goal,3.) && Contains(Pos)==(Trial==0),TEXT("ladder delivers the player to the other end"));

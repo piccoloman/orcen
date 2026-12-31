@@ -96,6 +96,7 @@ namespace OrcenMenu
             Number(TEXT("Sprint drain   per s"),V.SprintDrain,0,120,1);
             Number(TEXT("Regen   per s"),V.StaminaRecovery,1,120,1);
             Number(TEXT("Resume sprint at   %"),V.SprintRestartPercent,5,100,5);
+            Number(TEXT("Exhaustion slowdown   %"),V.ExhaustedSlowdownPercent,0,50,5);
             Number(TEXT("Look sensitivity"),V.CameraSensitivity,.1f,4,.1f);
             Number(TEXT("Vertical sensitivity   x"),V.VerticalSensitivity,.1f,2,.05f);
             Flag(TEXT("Invert controller Y"),V.bInvertGamepadY);
@@ -133,6 +134,7 @@ namespace OrcenMenu
             Number(TEXT("Reaction pause   s"),V.ChaseReaction,.1f,.6f,.05f);
             Number(TEXT("Takedown damage"),V.TakedownDamage,1,500,1);
             Number(TEXT("Ladder hearing   cm"),V.LadderHearingDistance,0,1600,25);
+            Number(TEXT("Combat turn   deg/s"),V.CombatTurnRate,320,850,10);
             auto Enemy = [&](FString Name, int32 Index)
             {
                 auto& E = V.Enemies[Index];
@@ -173,7 +175,7 @@ namespace OrcenMenu
         if (!Hero) return false;
         if (!Hero->IsAlive()) return true;
         for (TActorIterator<AOrcenFighter> It(Owner->GetWorld()); It; ++It)
-            if (It->Kind && It->IsAlive()) return false;
+            if (It->IsGuard() && It->IsAlive()) return false;
         return true;
     }
 
@@ -437,6 +439,8 @@ void AOrcenHUD::DrawMenu()
             Label(TEXT("Hidden"),X+12,TextY+1,Gold,.88f,true);
         if (Item.Value == &OrcenTuning().ApproachDistance)
             Label(TEXT("Climb / takedown"),X+12,TextY+1,Gold,.88f,true);
+        if (Item.Value == &OrcenTuning().CombatTurnRate)
+            Label(FString::Printf(TEXT("Half turn   %.2f s"),180.f / *Item.Value),X+12,TextY+1,Gold,.88f,true);
         if (Item.Value == &OrcenTuning().ParryCooldown)
             Label(FString::Printf(TEXT("2 parries in %.2f s"),AOrcenFighter::ParryChainSeconds),X+12,TextY+1,Gold,.88f,true);
         if (Item.Value == &OrcenTuning().ParryHoldDrain)
@@ -447,7 +451,7 @@ void AOrcenHUD::DrawMenu()
         {
             int32 Count = 0;
             for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
-                Count += It->Kind && !It->IsPriest() && It->IsAlive();
+                Count += It->IsGuard() && !It->IsPriest() && It->IsAlive();
             Label(FString::Printf(TEXT("%d %s   %.1f m"),Count, Count==1 ? TEXT("guard") : TEXT("guards"),
                 *Item.Value*.01f*FMath::Sqrt(float(Count))),X+12,TextY+1,Gold,.88f,true);
         }

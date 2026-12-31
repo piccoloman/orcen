@@ -63,7 +63,7 @@ void AOrcenFighter::RunControlsTest()
             if (Restarts==1) Kill();
             else
                 for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
-                    if (It->Kind) It->Kill();
+                    if (It->IsGuard()) It->Kill();
             Send(EKeys::Gamepad_FaceButton_Bottom,IE_Repeat,1.f);
             auto* HUD=PC->GetHUD<AOrcenHUD>();
             for (const FKey& Key : {EKeys::Gamepad_Special_Left,EKeys::Gamepad_DPad_Up,EKeys::Gamepad_FaceButton_Top})

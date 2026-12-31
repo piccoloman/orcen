@@ -23,6 +23,7 @@ struct FOrcenTuning
     float SprintDrain = 20.f;
     float StaminaRecovery = 25.f;
     float SprintRestartPercent = 25.f;
+    float ExhaustedSlowdownPercent = 15.f;
     float KnifeDamage = 20.f;
     float KnifeReach = 158.f;
     float KnifeWindup = .16f;
@@ -47,6 +48,7 @@ struct FOrcenTuning
     float ApproachDistance = 75.f;
     float ChaseCallInterval = 1.25f;
     float ChaseReaction = .30f;
+    float CombatTurnRate = 600.f;
     float DetectTime = .50f;
     float SearchDetectTime = .25f;
     float HearingDistance = 400.f;

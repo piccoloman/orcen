@@ -10,17 +10,33 @@ struct FCollisionQueryParams;
 // Navigation and the search planner use the same clearance and cover corners.
 namespace OrcenRoutes
 {
-    bool Clear(UWorld* World, FVector From, FVector To);
+    bool Clear(UWorld* World, FVector From, FVector To, bool bAllowCrouch = false);
+    // Equivalent centimetres at Speed. Divide by Speed for elapsed seconds.
+    double DirectCost(UWorld* World, FVector From, FVector To, double Speed);
+    double WalkingDistance(UWorld* World, FVector From, FVector To, double Speed, FVector* First = nullptr);
     const TArray<FVector>& GetCorners(UWorld* World, bool bGallery = false);
 }
 
 namespace OrcenCoverage
 {
     constexpr int32 Blocked = INDEX_NONE;
+    struct FSearchArea
+    {
+        FVector Origin = FVector::ZeroVector;
+        FVector Exit = FVector::ZeroVector;
+        TArray<FVector,TInlineAllocator<2>> Directions;
+        TOptional<bool> bGallery;
+
+        double Extension(double Radius) const { return Directions.IsEmpty() ? 0. : Radius * .25; }
+        bool Contains(FVector Point, double Radius) const;
+    };
+    FSearchArea MakeSearchArea(FVector Report, FVector Approach, FVector Heading);
+
     int32 SamplingStride(int32 Count);
     TArray<int32> MinimumAssignment(TConstArrayView<double> Costs, int32 Count);
     FCollisionQueryParams SightQuery(UWorld* World);
-    bool OpenView(UWorld* World, const FVector& From, const FVector& To, const FCollisionQueryParams& Params);
+    bool OpenView(UWorld* World, const FVector& From, const FVector& To,
+        const FCollisionQueryParams& Params, double EyeHeight = 50.);
 
     enum class EDebugMark : uint8 { Blocked, Visible, Past, Unchecked };
     struct FDebugCounts

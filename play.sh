@@ -18,11 +18,11 @@ verify_game() {
     local test="$2"
     local log="$folder/Saved/$test.log"
     local seconds=60
-    if [[ "$test" == Gallery || "$test" == Search || "$test" == Priest ]]; then seconds=100; fi
+    if [[ "$test" == Gallery || "$test" == Search || "$test" == Priest || "$test" == Stair || "$test" == Traversal ]]; then seconds=100; fi
     local args=(-benchmark -fps=60 "-benchmarkseconds=$seconds" "-Orcen${test}Test")
-    # Menu verifies the configured encounter. Scripted scenes rely on
-    # the abbey's original guard IDs and opening patrol routes.
-    if [[ "$test" != Menu ]]; then args+=(-OrcenDemoRoster); fi
+    # Menu and Bystander exercise the configured encounter. Other scripted
+    # scenes rely on the abbey's original guard IDs and opening patrol routes.
+    if [[ "$test" != Menu && "$test" != Bystander ]]; then args+=(-OrcenDemoRoster); fi
     mkdir -p "$folder/Saved"
     "$engine/Binaries/Linux/UnrealEditor-Cmd" "$folder/Orcen.uproject" \
         -game -nullrhi -nosound -unattended -NoAnalytics -NoCrashDialog -NoSplash -NoTraceServer \
@@ -54,11 +54,14 @@ test_game() {
     verify_game "$1" Traversal
     verify_game "$1" Ladder
     verify_game "$1" Gallery
+    verify_game "$1" Stair
     verify_game "$1" Party
     verify_game "$1" Coordination
+    verify_game "$1" Bystander
     verify_game "$1" Body
     verify_game "$1" Search
     verify_game "$1" Cover
+    verify_game "$1" LowCover
     verify_game "$1" Crowd
 }
 

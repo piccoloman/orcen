@@ -342,8 +342,8 @@ void AOrcenFighter::RunCombatTest()
         Stamina = .01f;
         break;
     case 36:
-        Expect(!bSprinting && bExhausted && GetCharacterMovement()->MaxWalkSpeed == 450.f,
-            TEXT("exhaustion ends the sprint"));
+        Expect(!bSprinting && bExhausted && FMath::IsNearlyEqual(GetCharacterMovement()->MaxWalkSpeed, 382.5f, .01f),
+            TEXT("exhaustion ends the sprint and slows walking by fifteen percent"));
         Send(EKeys::LeftShift, IE_Released, 0.f);
         Send(EKeys::Gamepad_LeftY, IE_Axis, 0.f);
         GetCharacterMovement()->StopMovementImmediately();
@@ -474,8 +474,17 @@ void AOrcenFighter::RunCombatTest()
     Roll();
     Expect(bExhausted && Stamina == 24.f && bCrouchedStance && Action == EOrcenAction::Idle,
         TEXT("recovery resumes after roll and rejected input preserves crouch"));
-    UpdateSprint(.04f,false);
-    Expect(!bExhausted && Stamina == 25.f && CanAffordRoll(), TEXT("one second of recovery restores exactly one roll"));
+    MoveAndLook(0.f);
+    Expect(FMath::IsNearlyEqual(GetCharacterMovement()->MaxWalkSpeed, 153.f, .01f),
+        TEXT("exhaustion slows crouch movement by fifteen percent"));
+    Tuning.ExhaustedSlowdownPercent = 30.f;
+    MoveAndLook(0.f);
+    Expect(FMath::IsNearlyEqual(GetCharacterMovement()->MaxWalkSpeed, 126.f, .01f),
+        TEXT("live tuning adjusts exhausted movement"));
+    Tuning.ExhaustedSlowdownPercent = 15.f;
+    MoveAndLook(.04f);
+    Expect(!bExhausted && Stamina == 25.f && CanAffordRoll() && GetCharacterMovement()->MaxWalkSpeed == 180.f,
+        TEXT("one second of recovery restores crouch speed and exactly one roll"));
     Roll();
     Expect(Action == EOrcenAction::Roll && Stamina == 0.f && bExhausted && RollDeniedTime == 0.f,
         TEXT("exact cost is accepted and clears the denial notice"));
@@ -666,7 +675,7 @@ void AOrcenFighter::RunCombatTest()
     SetActorLocation(FVector(-1400,-150,98));
     Visuals->TickComponent(.25f,LEVELTICK_All,nullptr);
     bool HeadOnly=false;
-    Expect(Caster->HasSight(this,false,&HeadOnly) && HeadOnly, TEXT("a crouched head can peek above the same cover from farther back"));
+    Expect(!Caster->HasSight(this,false,&HeadOnly) && !HeadOnly, TEXT("the tomb also conceals a crouched head farther back"));
     // The old hiding mark at the south edge exposes the sneaking head.
     // Leave a few centimetres of clearance for variation in idle poses.
     Caster->SetActorLocation(FVector(-754.819,-678.973,98.15));
@@ -856,12 +865,13 @@ void AOrcenFighter::RunCombatTest()
         TEXT("the protected contact cannot damage the player later in the same swing"));
 
     // 22:22:00. The gallery bolt reached the heavy about 369 ms after
-    // release. Enter the shot after it leaves the caster, preserving the
-    // last sampled positions and timing at the actual interception.
-    const FVector Intercept(76.144,-1809.814,518.013);
-    const FVector OutsideShot = Intercept - FVector(0.,100.,0.);
-    Caster->SetActorLocationAndRotation({-359.39,-1629.206,518.014},FRotator(0.,-18.34,0.));
-    SetActorLocation({207.011,-1846.822,518.15});
+    // release. Shift the entire encounter behind the taller stair rail
+    // to preserve the relative positions and interception timing.
+    const FVector Shift(0.,-120.,0.);
+    const FVector Intercept = FVector(76.144,-1809.814,518.013)+Shift;
+    const FVector OutsideShot = Intercept+FVector(0.,120.,0.);
+    Caster->SetActorLocationAndRotation(FVector(-359.39,-1629.206,518.014)+Shift,FRotator(0.,-18.34,0.));
+    SetActorLocation(FVector(207.011,-1846.822,518.15)+Shift);
     SetAction(EOrcenAction::Idle);
     HP = 76.f;
     Heavy->LeaveSearch();

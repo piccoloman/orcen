@@ -56,7 +56,7 @@ void AOrcenHUD::DrawHUD()
     {
         if (Game)
             if (const FString* Name = Game->GuardNames().Find(Fighter.GuardId)) return *Name;
-        return FString(AOrcenGameMode::KindName(Fighter.Kind));
+        return FString(AOrcenGameMode::KindName(Fighter.RosterKind()));
     };
     // Sample after actor movement, once per search. Draw the field beneath
     // combat labels so debug markers cannot hide a windup or health bar.
@@ -101,23 +101,25 @@ void AOrcenHUD::DrawHUD()
             Priests.Add(*It);
             if (It->IsAlive() && It->HealingTarget()) Patients.Add(It->HealingTarget());
         }
-        else if (It->Kind) Roster.Add(*It);
+        else if (It->IsGuard() || It->IsBystander()) Roster.Add(*It);
     }
     Roster.Append(Priests);
     for (AOrcenFighter* F : Roster)
     {
-        ++Guards;
+        const bool bGuard = F->IsGuard();
+        const bool bBystander = F->IsBystander();
+        Guards += bGuard;
         if (!F->IsAlive()) continue;
-        ++Living;
+        Living += bGuard;
         const bool Windup = F->IsWindup() ||
             (F->IsLadderAttacking() && F->LadderAttackProgress()<F->LadderImpactFraction());
         const bool Healing = F->IsPriest() && F->HealingTarget() && F->HealingTarget()->IsAlive();
         const bool Receiving = Patients.Contains(F);
-        Alerted += F->bAlerted;
-        Spotted |= F->bAlerted && F->bHasContact;
+        Alerted += bGuard && F->bAlerted;
+        Spotted |= bGuard && F->bAlerted && F->bHasContact;
         const float Progress = F->DetectionProgress();
         const bool Investigating = !F->bAlerted && (F->bSearching || Progress > 0.f);
-        Suspicious += Investigating;
+        Suspicious += bGuard && Investigating;
         Bolt |= F->Kind == 4 && Windup;
         if (!Healing && !Receiving && !Windup && !F->bAlerted && !F->bSearching && !F->IsListening() && Progress <= 0.f &&
             FVector::DistSquared(F->GetActorLocation(), Hero->GetActorLocation()) > FMath::Square(1100.)) continue;
@@ -132,7 +134,7 @@ void AOrcenHUD::DrawHUD()
         if (InReach)
             X += (X>W-220 || (Y>H-150 && X>W-730)) ? -145 : 145;
         bool ShowMarker = Projected && Y >= 30 && Y <= H-50 && X >= 66 && X <= W-66;
-        if (ShowMarker && !bVision && (Healing || Receiving ||
+        if (ShowMarker && !bVision && (bBystander || Healing || Receiving ||
             FMath::Abs(F->GetActorLocation().Z-Hero->GetActorLocation().Z)>55.))
         {
             // The camera channel blocks on the actual floor and parapets.
@@ -176,12 +178,15 @@ void AOrcenHUD::DrawHUD()
             }
         }
         GuardLabels.Emplace(X,Y);
-        const FLinearColor Accent = Windup || F->bAlerted ? Amber : Investigating ? Gold : Pearl;
+        const FLinearColor Accent = Windup || F->bAlerted || F->IsBystanderRetaliating() ? Amber :
+            Investigating ? Gold : bBystander ? Cool : Pearl;
         FString Name = NameFor(*F);
         if (Investigating) Name += F->bFanningOut ? TEXT("  ??") : TEXT("  ?");
         if (F->bAlerted) Name += F->bHasContact ? TEXT("  !!") : TEXT("  !");
         const TCHAR* Status = Healing ? TEXT("HEALING") : F->IsCalling() ? TEXT("CALLING") :
-            F->IsListening() ? TEXT("RESPONDING") : F->IsPriest() && F->SeekingGuards() ? TEXT("RALLYING") : nullptr;
+            F->IsListening() ? TEXT("RESPONDING") : F->IsPriest() && F->SeekingGuards() ? TEXT("RALLYING") :
+            F->IsBystanderRetaliating() ? TEXT("RETALIATING") : F->IsBystanderSeekingHelp() ? TEXT("SEEKING HELP") :
+            F->IsBystanderFleeing() ? TEXT("FLEEING") : nullptr;
         if (Status)
         {
             Rect(X-55,Y-46,110,21,Dark);
@@ -189,7 +194,7 @@ void AOrcenHUD::DrawHUD()
         }
         Rect(X-66,Y-25,132,37,Dark);
         Label(Name,X,Y-24,Accent,.91f,true);
-        Rect(X-61,Y-3,122*FMath::Clamp(F->HP/F->MaxHP,0.f,1.f),5,Receiving ? Mint : Red);
+        Rect(X-61,Y-3,122*FMath::Clamp(F->HP/F->MaxHP,0.f,1.f),5,Receiving ? Mint : bBystander ? Accent : Red);
         if (Receiving)
         {
             Rect(X+66,Y-10,20,21,Dark);
@@ -384,6 +389,12 @@ void AOrcenHUD::DrawHUD()
         }
         else Label(Blocked ? TEXT("Strike the blocker or reverse direction.") :
                    TEXT("Release to hold. Keep moving to step off."),W-448,H-61,Pearl);
+    }
+    else if (bPlaying && Hero->IsUnderLowCover())
+    {
+        Label(TEXT("LOW CLEARANCE"),W-499,H-117,Gold);
+        Label(Pad ? TEXT("RB    Strike / takedown") : TEXT("Left mouse    Strike / takedown"),W-499,H-89,Pearl);
+        Label(Pad ? TEXT("Hold B    Crouch sprint") : TEXT("Hold Left Shift    Crouch sprint"),W-499,H-61,Pearl);
     }
     else if (bPlaying)
     {

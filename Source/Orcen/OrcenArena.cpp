@@ -1,4 +1,5 @@
 #include "OrcenArena.h"
+#include "OrcenStairs.h"
 #include "Components/BoxComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -37,6 +38,7 @@ double OrcenGallery::StairSeconds(FVector From, FVector To, double Speed)
 
 double OrcenGallery::FCrossing::Seconds(double Speed) const
 {
+    if (const auto* Flight = OrcenStairs::Find(Id)) return Flight->Seconds(Foot,Top,Speed);
     if (!IsLadder()) return StairSeconds(Foot,Top,Speed);
     // All ladder mounts use the same grip offset from the foot. The
     // remaining horizontal span is the pull from the rungs to this deck.
@@ -56,11 +58,12 @@ float OrcenGallery::StairMoveSpeed(float Speed, int32 Side, bool bOnTreads)
 
 namespace
 {
-    enum EFinish { Slate, Granite, Limestone, Iron, Claret, Brass, Amber, Azure, FinishCount };
+    enum EFinish { Slate, Granite, Limestone, Iron, Claret, Brass, Amber, Azure, Oak, Emerald, FinishCount };
+    enum EBlockCollision { Decorative, Solid, Overhead };
     const FLinearColor Palette[] = {
         { .080f, .095f, .115f }, { .155f, .175f, .19f }, { .30f, .29f, .26f },
         { .027f, .025f, .03f }, { .32f, .018f, .018f }, { .63f, .36f, .10f }, { 4.f, 1.25f, .20f },
-        { .022f, .095f, .17f }
+        { .022f, .095f, .17f }, { .175f, .083f, .033f }, { .025f, .24f, .125f }
     };
 }
 
@@ -77,24 +80,43 @@ void BuildOrcenCourtyard(UWorld& World)
     if (!ensure(Cube && Stone)) return;
 
     // Collision is limited to walls, floor and cover. Paving seams never catch a rolling player.
-    UInstancedStaticMeshComponent* Groups[FinishCount][2] = {};
-    auto Block = [&](EFinish Finish, FVector Center, FVector Size, bool Solid = false,
-                     FRotator Rotation = FRotator::ZeroRotator)
+    auto MakeBlockGroup = [&](EFinish Finish, EBlockCollision Collision)
     {
-        UInstancedStaticMeshComponent*& Group = Groups[Finish][Solid];
+        auto* Group = NewObject<UInstancedStaticMeshComponent>(Abbey);
+        Group->SetupAttachment(Root);
+        Group->SetStaticMesh(Cube);
+        Group->SetCollisionProfileName(Collision == Decorative ? TEXT("NoCollision") : TEXT("BlockAll"));
+        if (Collision == Overhead)
+        {
+            Group->SetCollisionObjectType(OrcenCover::LowRoof);
+            Group->CanCharacterStepUpOn = ECB_No;
+        }
+        Group->SetCanEverAffectNavigation(false);
+        UMaterialInstanceDynamic* Surface = UMaterialInstanceDynamic::Create(Stone, Group);
+        Surface->SetVectorParameterValue(TEXT("Color"), Palette[Finish]);
+        Group->SetMaterial(0, Surface);
+        Group->RegisterComponent();
+        return Group;
+    };
+    UInstancedStaticMeshComponent* Groups[FinishCount][2] = {};
+    UInstancedStaticMeshComponent* StairGroups[FinishCount] = {};
+    auto Block = [&](EFinish Finish, FVector Center, FVector Size, bool bSolid = false,
+                     FRotator Rotation = FRotator::ZeroRotator, bool bStair = false)
+    {
+        UInstancedStaticMeshComponent*& Group = bStair ? StairGroups[Finish] : Groups[Finish][bSolid];
         if (!Group)
         {
-            Group = NewObject<UInstancedStaticMeshComponent>(Abbey);
-            Group->SetupAttachment(Root);
-            Group->SetStaticMesh(Cube);
-            Group->SetCollisionProfileName(Solid ? TEXT("BlockAll") : TEXT("NoCollision"));
-            Group->SetCanEverAffectNavigation(false);
-            UMaterialInstanceDynamic* Surface = UMaterialInstanceDynamic::Create(Stone, Group);
-            Surface->SetVectorParameterValue(TEXT("Color"), Palette[Finish]);
-            Group->SetMaterial(0, Surface);
-            Group->RegisterComponent();
+            Group = MakeBlockGroup(Finish, bSolid ? Solid : Decorative);
+            if (bStair) Group->ComponentTags.Add(TEXT("OrcenStair"));
         }
         Group->AddInstance(FTransform(Rotation, Center, Size / 100.));
+    };
+    auto LowRoof = [&](EFinish Finish, FVector Floor, double Length, double Width, double Clearance, double Thickness)
+    {
+        // Each roof keeps its own bounds for clearance checks, even when materials match.
+        auto* Roof = MakeBlockGroup(Finish, Overhead);
+        Roof->AddInstance(FTransform(FRotator::ZeroRotator, Floor + FVector(0,0,Clearance+Thickness*.5),
+            FVector(Length,Width,Thickness) / 100.));
     };
 
     auto Lamp = [&](FVector Location)
@@ -115,25 +137,31 @@ void BuildOrcenCourtyard(UWorld& World)
 
     auto Tomb = [&](FVector At)
     {
-        // The cap sits between crouched and standing sight lines. Trim stays inside its footprint.
+        constexpr double Top = OrcenCover::ObstacleHeight;
+        constexpr double BodyHeight = Top-35.;
         Block(Slate, At + FVector(0,0,10), {360,150,20}, true);
         Block(Limestone, At + FVector(0,0,24), {350,142,8});
-        Block(Granite, At + FVector(0,0,65), {336,128,90}, true);
-        Block(Iron, At + FVector(0,0,106), {348,140,9});
-        Block(Limestone, At + FVector(0,0,117.5), {360,150,15}, true);
-        Block(Slate, At + FVector(0,0,125), {312,112,1});
-        Block(Brass, At + FVector(0,0,126), {220,8,1});
-        Block(Brass, At + FVector(-57,0,126), {9,80,1});
+        Block(Granite, At + FVector(0,0,20.+BodyHeight*.5), {336,128,BodyHeight}, true);
+        // Solid corner posts close the sightline under the projecting cap.
+        for (double End : {-1.,1.})
+            for (double Side : {-1.,1.})
+                Block(Limestone, At + FVector(End*169.,Side*66.,20.+BodyHeight*.5), {22,18,BodyHeight}, true);
+        Block(Iron, At + FVector(0,0,Top-19.), {348,140,9});
+        Block(Limestone, At + FVector(0,0,Top-7.5), {360,150,15}, true);
+        Block(Slate, At + FVector(0,0,Top), {312,112,1});
+        Block(Brass, At + FVector(0,0,Top+1.), {220,8,1});
+        Block(Brass, At + FVector(-57,0,Top+1.), {9,80,1});
         for (double D : {-1.,1.})
         {
-            Block(Iron, At + FVector(D*170,0,66), {7,99,54});
-            Block(Brass, At + FVector(D*175,0,65), {5,26,26}, false, FRotator(0,0,45));
+            const double Z = 21.+BodyHeight*.5;
+            Block(Iron, At + FVector(D*170,0,Z), {7,99,54});
+            Block(Brass, At + FVector(D*175,0,Z-1.), {5,26,26}, false, FRotator(0,0,45));
             for (int32 I = -2; I <= 2; ++I)
             {
                 const double X = I*63.;
-                Block(Slate, At + FVector(X,D*65,66), {48,6,58});
-                Block(Limestone, At + FVector(X,D*69,69), {24,6,24}, false, FRotator(45,0,0));
-                Block(Brass, At + FVector(X,D*72,69), {12,4,12}, false, FRotator(45,0,0));
+                Block(Slate, At + FVector(X,D*65,Z), {48,6,58});
+                Block(Limestone, At + FVector(X,D*69,Z+3.), {24,6,24}, false, FRotator(45,0,0));
+                Block(Brass, At + FVector(X,D*72,Z+3.), {12,4,12}, false, FRotator(45,0,0));
             }
         }
     };
@@ -171,28 +199,112 @@ void BuildOrcenCourtyard(UWorld& World)
         }
     };
 
-    // A stone prayer desk. The pale slab ends at 125 cm, matching the
-    // tombs. The hanging cloth and the brass book clasps are flush trim.
+    // A stone prayer desk with a hanging cloth and flush brass book clasps.
     auto Desk = [&](FVector At)
     {
+        constexpr double Top = OrcenCover::ObstacleHeight;
+        constexpr double BodyHeight = Top-35.;
         Block(Slate, At + FVector(0,0,9), {240,96,18}, true);
-        Block(Granite, At + FVector(0,0,63), {216,74,90}, true);
-        Block(Iron, At + FVector(0,0,105), {230,84,8});
-        Block(Limestone, At + FVector(0,0,116.5), {240,96,17}, true);
-        Block(Claret, At + FVector(0,0,125), {72,96,2});
+        Block(Granite, At + FVector(0,0,18.+BodyHeight*.5), {216,74,BodyHeight}, true);
+        Block(Iron, At + FVector(0,0,Top-20.), {230,84,8});
+        Block(Limestone, At + FVector(0,0,Top-8.5), {240,96,17}, true);
+        Block(Claret, At + FVector(0,0,Top), {72,96,2});
         for (double D : {-1.,1.})
         {
-            Block(Claret, At + FVector(0,D*44,78), {72,8,90});
-            Block(Brass, At + FVector(0,D*48,42), {72,2,4});
-            Block(Brass, At + FVector(0,D*48,80), {5,2,52});
-            Block(Brass, At + FVector(0,D*48,90), {31,2,5});
-            Block(Iron, At + FVector(D*14,0,126), {26,40,2});
-            Block(Brass, At + FVector(D*23,0,127), {3,40,2});
+            Block(Claret, At + FVector(0,D*44,Top-47.), {72,8,90});
+            Block(Brass, At + FVector(0,D*48,Top-83.), {72,2,4});
+            Block(Brass, At + FVector(0,D*48,Top-45.), {5,2,52});
+            Block(Brass, At + FVector(0,D*48,Top-35.), {31,2,5});
+            Block(Iron, At + FVector(D*14,0,Top+1.), {26,40,2});
+            Block(Brass, At + FVector(D*23,0,Top+2.), {3,40,2});
             for (double Side : {-1.,1.})
             {
-                Block(Limestone, At + FVector(Side*96,D*40,62), {17,8,86});
-                Block(Slate, At + FVector(Side*65,D*38,64), {32,6,52});
+                Block(Limestone, At + FVector(Side*96,D*40,19.+BodyHeight*.5), {17,8,BodyHeight-4.});
+                Block(Slate, At + FVector(Side*65,D*38,19.+BodyHeight*.5), {32,6,52});
             }
+        }
+    };
+
+    // A writing desk with a west-facing knee opening and solid panels on the other three sides.
+    auto WritingDesk = [&](FVector At)
+    {
+        constexpr double Length = 184., Width = 216.;
+        constexpr double Clearance = OrcenCover::CrouchedClearance+3.;
+        constexpr double TopThickness = 18., Top = Clearance+TopThickness;
+        constexpr double SideThickness = 12., BackThickness = 18.;
+        constexpr double HalfLength = Length*.5, HalfWidth = Width*.5;
+        LowRoof(Oak, At, Length, Width, Clearance, TopThickness);
+        Block(Oak, At + FVector(HalfLength-BackThickness*.5,0,Clearance*.5),
+            {BackThickness,Width-2.*SideThickness,Clearance}, true);
+        for (double Side : {-1.,1.})
+        {
+            const double Y = Side*(HalfWidth-SideThickness*.5);
+            const double Face = Side*HalfWidth;
+            Block(Oak, At + FVector(0,Y,Clearance*.5), {Length,SideThickness,Clearance}, true);
+            Block(Iron, At + FVector(0,Y,9), {Length,SideThickness+2.,18});
+            Block(Iron, At + FVector(0,Face,77), {142,3,94});
+            Block(Brass, At + FVector(0,Face+Side*2.,77), {27,2,27}, false, FRotator(45,0,0));
+            Block(Oak, At + FVector(0,Face+Side*3.,77), {17,2,17}, false, FRotator(45,0,0));
+            Block(Iron, At + FVector(0,Face,Top-7.), {Length-7.,4,5});
+            Block(Brass, At + FVector(Side*HalfLength,0,Top-10.), {4,Width-4.,4});
+        }
+        for (double Y : {-64.,0.,64.})
+        {
+            Block(Iron, At + FVector(HalfLength,Y,78), {4,56,110});
+            Block(Claret, At + FVector(HalfLength+3.,Y,78), {4,46,100});
+            Block(Brass, At + FVector(HalfLength+6.,Y,78), {2,26,26}, false, FRotator(0,0,45));
+            Block(Oak, At + FVector(HalfLength+8.,Y,78), {2,17,17}, false, FRotator(0,0,45));
+        }
+        Block(Claret, At + FVector(0,0,Top+1), {Length-7.,78,2});
+        for (double Y : {-33.,33.})
+            Block(Brass, At + FVector(0,Y,Top+2), {Length-10.,3,1});
+        Block(Iron, At + FVector(25,0,Top+5), {51,52,6});
+        Block(Limestone, At + FVector(24,0,Top+9), {47,49,4});
+        Block(Claret, At + FVector(25,0,Top+12), {51,52,3});
+        Block(Brass, At + FVector(28,0,Top+14), {5,29,2});
+        Block(Brass, At + FVector(28,0,Top+14), {20,5,2});
+    };
+
+    // Mortared side walls and a continuous low lintel leave both mouths open.
+    auto ServicePassage = [&](FVector At)
+    {
+        constexpr double Length = 330., OpeningWidth = 176., WallThickness = 32., Clearance = 156.;
+        constexpr double WallCenter = (OpeningWidth+WallThickness)*.5;
+        constexpr double RoofWidth = OpeningWidth+2.*WallThickness+12.;
+        constexpr double RoofThickness = 66.;
+        constexpr double Top = Clearance+RoofThickness;
+        LowRoof(Granite, At, Length, RoofWidth, Clearance, RoofThickness);
+        Block(Slate, At + FVector(0,0,Top+6), {316,224,12});
+        Block(Limestone, At + FVector(0,0,Top+15), {296,200,6});
+        for (double Side : {-1.,1.})
+        {
+            Block(Granite, At + FVector(0,Side*WallCenter,Clearance*.5),
+                {Length,WallThickness,Clearance}, true);
+            Block(Slate, At + FVector(0,Side*119,10), {Length,4,20});
+            Block(Limestone, At + FVector(0,Side*122,Top-7), {Length,7,14});
+            for (int32 Course = 0; Course < 4; ++Course)
+            {
+                const double Z = 34.+Course*36.;
+                Block(Slate, At + FVector(0,Side*120,Z), {Length,1,2});
+                for (int32 Joint = -1; Joint <= 1; ++Joint)
+                    Block(Slate, At + FVector(Joint*94.+(Course%2 ? 47. : 0.),Side*120,Z+18.),
+                        {2,1,36});
+            }
+            const double MouthX = Side*Length*.5;
+            Block(Limestone, At + FVector(MouthX,0,Clearance+15), {4,RoofWidth,30});
+            Block(Brass, At + FVector(MouthX+Side*2,0,Clearance+27), {2,124,3});
+            Block(Iron, At + FVector(MouthX+Side*2,0,Top-18), {3,36,36}, false, FRotator(0,0,45));
+            Block(Brass, At + FVector(MouthX+Side*4,0,Top-18), {2,19,19}, false, FRotator(0,0,45));
+            for (double Jamb : {-1.,1.})
+            {
+                for (int32 Course = 0; Course < 4; ++Course)
+                    Block(Course%2 ? Limestone : Slate,
+                        At + FVector(MouthX,Jamb*WallCenter,(Course+.5)*Clearance*.25),
+                        {4,WallThickness,Clearance*.25-2.});
+                Block(Brass, At + FVector(MouthX+Side*3,Jamb*WallCenter,96), {3,12,56});
+                Block(Amber, At + FVector(MouthX+Side*5,Jamb*WallCenter,101), {3,5,39});
+            }
+            Block(Slate, At + FVector(MouthX+Side*18,0,1), {10,OpeningWidth,2});
         }
     };
 
@@ -200,19 +312,21 @@ void BuildOrcenCourtyard(UWorld& World)
     // and a dark, shallow basin.
     auto Font = [&](FVector At)
     {
+        constexpr double Top = OrcenCover::ObstacleHeight;
+        constexpr double StemHeight = Top-77.;
         Block(Slate, At + FVector(0,0,10), {150,150,20}, true);
         Block(Limestone, At + FVector(0,0,28), {120,120,16}, true);
-        Block(Granite, At + FVector(0,0,60), {88,88,48}, true);
-        Block(Slate, At + FVector(0,0,90), {122,122,12}, true);
-        Block(Limestone, At + FVector(0,0,107), {152,152,22}, true);
-        Block(Iron, At + FVector(0,0,121.5), {152,152,7}, true);
-        Block(Slate, At + FVector(0,0,125), {102,102,2});
+        Block(Granite, At + FVector(0,0,36.+StemHeight*.5), {88,88,StemHeight}, true);
+        Block(Slate, At + FVector(0,0,Top-35.), {122,122,12}, true);
+        Block(Limestone, At + FVector(0,0,Top-18.), {152,152,22}, true);
+        Block(Iron, At + FVector(0,0,Top-3.5), {152,152,7}, true);
+        Block(Slate, At + FVector(0,0,Top), {102,102,2});
         for (double D : {-1.,1.})
         {
-            Block(Limestone, At + FVector(0,D*68,123), {152,16,10});
-            Block(Limestone, At + FVector(D*68,0,123), {16,120,10});
-            Block(Brass, At + FVector(D*55,0,125), {3,112,2});
-            Block(Brass, At + FVector(0,D*55,125), {112,3,2});
+            Block(Limestone, At + FVector(0,D*68,Top-2.), {152,16,10});
+            Block(Limestone, At + FVector(D*68,0,Top-2.), {16,120,10});
+            Block(Brass, At + FVector(D*55,0,Top), {3,112,2});
+            Block(Brass, At + FVector(0,D*55,Top), {112,3,2});
         }
     };
 
@@ -349,14 +463,11 @@ void BuildOrcenCourtyard(UWorld& World)
             Block(Iron, {2385,Sign*(500+I*87),645}, {80,58,836});
         Lamp({2210, Sign*390, 215});
     }
-    // Leave a clear circuit behind the corner desks. The lanterns sit
-    // diagonally between these and the old tombs for two-way escapes.
-    for (double End : {-1.,1.})
-        for (double Side : {-1.,1.})
-        {
-            Desk({End*1740,Side*1240,0});
-            Reliquary({End*1600,Side*875,0});
-        }
+    // Keep the circuit around the chapel stairs open on both floors.
+    for (double Side : {-1.,1.}) Reliquary({-1600,Side*875,0});
+    Desk({1870,-1240,0});
+    WritingDesk({-1960,-880,0});
+    ServicePassage({-1650,1160,0});
     Shrine({-1930,-430,0});
     Shrine({-1970,570,0});
     Shrine({1930,430,0});
@@ -421,35 +532,44 @@ void BuildOrcenCourtyard(UWorld& World)
 
     {
         using namespace OrcenGallery;
+        constexpr double CopingReveal=.2;
         auto Deck = [&](double X, double Y, double Width, double Length)
         {
             Block(Granite, {X,Y,DeckZ-DeckDepth*.5}, {Width,Length,DeckDepth}, true);
         };
         // One continuous parapet collider per stretch. The gilt coping,
         // carved diamonds and panel joints cannot catch a vault or a blade.
+        auto* Rails = MakeBlockGroup(Slate,Solid);
+        Rails->ComponentTags.Add(TEXT("OrcenVaultRail"));
         auto Rail = [&](FVector Start, FVector Along, FVector Out, double Length)
         {
+            if (Length <= 0.) return;
             auto Piece = [&](EFinish Finish, double U, double V, double Z,
-                double Width, double Depth, double H, bool Solid=false)
+                double Width, double Depth, double H)
             {
                 Block(Finish, Start+Along*U+Out*V+FVector(0,0,Z),
-                    Along.GetAbs()*Width+Out.GetAbs()*Depth+FVector(0,0,H),Solid);
+                    Along.GetAbs()*Width+Out.GetAbs()*Depth+FVector(0,0,H));
             };
-            Piece(Slate,Length*.5,12.,57.5,Length,RailWidth,RailHeight,true);
+            const FVector Mid = Start+Along*(Length*.5)+Out*(RailWidth*.5)+FVector(0,0,RailHeight*.5);
+            const FVector Size = Along.GetAbs()*Length+Out.GetAbs()*RailWidth+FVector(0,0,RailHeight);
+            Rails->AddInstance(FTransform(FRotator::ZeroRotator,Mid,Size/100.));
             Piece(Iron,Length*.5,12.,13.,Length,28.,26.);
-            Piece(Limestone,Length*.5,12.,104.,Length,30.,16.);
-            Piece(Brass,Length*.5,12.,113.,Length,27.,5.);
+            Piece(Limestone,Length*.5,12.,RailHeight-12.,Length,30.,16.);
+            Piece(Brass,Length*.5,12.,RailHeight-2.5,Length,27.,5.);
             Piece(Limestone,Length*.5,12.,-25.,Length,30.,14.);
+            if (Length < 52.) return;
             const int32 Bays=FMath::Max(1,FMath::RoundToInt(Length/170.));
             const double Step=Length/Bays;
+            const double PanelHeight=RailHeight-53., CenterZ=29.+PanelHeight*.5;
             for (int32 I=0; I<Bays; ++I)
             {
                 const double U=Step*(I+.5);
-                Piece(Granite,U,12.,60.,Step-18.,26.,62.);
-                Piece(Iron,U,12.,60.,Step-32.,27.,48.);
+                Piece(Granite,U,12.,CenterZ,Step-18.,26.,PanelHeight);
+                Piece(Iron,U,12.,CenterZ,Step-32.,27.,PanelHeight-14.);
                 const FRotator Diamond(0,Out.Rotation().Yaw,45.);
-                Block(Brass,Start+Along*U+Out*12.+FVector(0,0,60),{29,31,31},false,Diamond);
-                Block(Slate,Start+Along*U+Out*12.+FVector(0,0,60),{30,21,21},false,Diamond);
+                const FVector Center=Start+Along*U+Out*12.+FVector(0,0,CenterZ);
+                Block(Brass,Center,{29,31,31},false,Diamond);
+                Block(Slate,Center,{30,21,21},false,Diamond);
             }
         };
         for (double Side : {-1.,1.})
@@ -464,8 +584,16 @@ void BuildOrcenCourtyard(UWorld& World)
                 Deck(Side*(A+B)*.5,Side*(InnerY+StairBack)*.5,B-A,StairBack-InnerY);
                 // The side rail stops at the end rail. The paving below
                 // extends the full width so players can turn the corner.
-                const double First=FMath::Max(A,-InnerX-RailWidth);
+                double First=FMath::Max(A,-InnerX-RailWidth);
                 const double Last=FMath::Min(B,InnerX+RailWidth);
+                for (const OrcenStairs::FFlight& Flight : OrcenStairs::Flights())
+                {
+                    if (Flight.Top.Y*Side <= 0.) continue;
+                    const double Mouth=Flight.Top.X*Side, Half=Flight.Width*.5;
+                    if (Mouth+Half <= First || Mouth-Half >= Last) continue;
+                    Rail({Side*First,Side*InnerY,DeckZ},Along,Out,FMath::Min(Mouth-Half,Last)-First);
+                    First=FMath::Max(First,Mouth+Half);
+                }
                 Rail({Side*First,Side*InnerY,DeckZ},Along,Out,Last-First);
             };
             Span(-OuterX,StairStart);
@@ -478,8 +606,8 @@ void BuildOrcenCourtyard(UWorld& World)
                 Rail({-InnerX,-InnerY,DeckZ},-Out,Along,InnerY+LadderY-LadderHalf);
                 Rail({-InnerX,LadderY+LadderHalf,DeckZ},-Out,Along,InnerY-LadderY-LadderHalf);
             }
-            // The outside of the stairwell is a gallery wall. A lower
-            // stepped parapet allows the player to see the stairs from below.
+            // The outside of the stairwell is a gallery wall. The inner
+            // parapet follows the treads and screens the crouched silhouette.
             Rail({Side*StairStart,Side*InnerY,DeckZ},Out,-Along,StairBack-InnerY);
             Rail({Side*StairStart,Side*(StairY+StairHalf),DeckZ},Along,Out,StairEnd-StairStart);
             Block(Slate,{Side*(StairStart+StairEnd)*.5,Side*1687.5,DeckZ*.5},
@@ -532,9 +660,205 @@ void BuildOrcenCourtyard(UWorld& World)
                 Block(Runner,{U,Side*StairY,Z+.8},{Tread,146,1.});
                 Block(Runner,{U-Side*20.,Side*StairY,Z-9.},{2,146,20});
                 Block(Brass,{U-Side*17.,Side*StairY,Z+1.5},{5,146,1.});
-                Block(Slate,{U,Side*1437.5,(Z+90.)*.5},{Tread,15,Z+90.},true);
-                Block(Limestone,{U,Side*1437.5,Z+82.},{Tread,19,14.});
-                Block(Brass,{U,Side*1437.5,Z+90.},{Tread,18,3.});
+                // Carry the cover line up to the next tread before the riser.
+                const double Lip=Z+(Z<DeckZ ? StairRailHeight : RailHeight);
+                Rails->AddInstance(FTransform(FRotator::ZeroRotator,
+                    FVector(U,Side*1437.5,Lip*.5),FVector(Tread,15,Lip)/100.));
+                Block(Limestone,{U,Side*1437.5,Lip-10.},{Tread,19,14.});
+                Block(Brass,{U,Side*1437.5,Lip-1.5+CopingReveal},{Tread,18,3.});
+            }
+        }
+
+        constexpr double GuardWidth=16., RunnerWidth=116.;
+        // Keep curved and turning flights grouped for ground routing,
+        // while distinguishing the rails from the treads and pier.
+        auto* StepRails = MakeBlockGroup(Slate,Solid);
+        StepRails->ComponentTags.Add(TEXT("OrcenVaultRail"));
+        StepRails->ComponentTags.Add(TEXT("OrcenStair"));
+        auto Course = [&](EFinish Finish, FVector Start, FVector End, double Width,
+            double Bottom, double Top, bool bSolid=false)
+        {
+            const FVector Along=End-Start;
+            FVector Center=(Start+End)*.5;
+            Center.Z=(Top+Bottom)*.5;
+            Block(Finish,Center,{Along.Size2D(),Width,Top-Bottom},bSolid,Along.Rotation(),bSolid);
+        };
+        auto RunnerStrip = [&](EFinish Finish, FVector Start, FVector End)
+        {
+            const double Z=Start.Z;
+            const FVector Out=FVector::CrossProduct(FVector::UpVector,(End-Start).GetSafeNormal());
+            Course(Finish,Start,End,RunnerWidth,Z+.3,Z+1.3);
+            for (double Side : {-1.,1.})
+            {
+                const FVector Offset=Out*(RunnerWidth*.5-5.)*Side;
+                Course(Brass,Start+Offset,End+Offset,3.,Z+1.3,Z+2.);
+            }
+        };
+        auto StepGuard = [&](FVector Start, FVector End, FVector Out, double Height)
+        {
+            const FVector Offset=Out*GuardWidth*.5;
+            const double Lip=Start.Z+Height;
+            FVector Mid = (Start+End)*.5+Offset;
+            Mid.Z = Lip*.5;
+            StepRails->AddInstance(FTransform((End-Start).Rotation(),Mid,
+                FVector(FVector::Dist2D(Start,End),GuardWidth,Lip)/100.));
+            Course(Limestone,Start+Offset,End+Offset,GuardWidth+5.,Lip-17.,Lip-3.);
+            Course(Brass,Start+Offset,End+Offset,GuardWidth+3.,Lip-3.,Lip+CopingReveal);
+        };
+        auto PierCourse = [&](FVector Center, EFinish Finish, double Radius, double Bottom, double Top,
+            bool bSolid=false)
+        {
+            // Six crossing blocks form twelve flat faces with no collision gaps.
+            const double Face=2.*Radius*FMath::Tan(PI/12.);
+            Center.Z=(Bottom+Top)*.5;
+            for (int32 FaceIndex=0; FaceIndex<6; ++FaceIndex)
+                Block(Finish,Center,{2.*Radius,Face,Top-Bottom},bSolid,FRotator(0,FaceIndex*30.,0),bSolid);
+        };
+        for (const OrcenStairs::FFlight& Flight : OrcenStairs::Flights())
+        {
+            const double Half=Flight.Width*.5;
+            const EFinish Runner=Flight.bSpiral ? Emerald : Azure;
+            const auto& First=Flight.Steps[0];
+            const auto& Last=Flight.Steps.Last();
+            const FVector GroundStart(First.Start.X,First.Start.Y,0.);
+            const FVector Entrance(Flight.Foot.X,Flight.Foot.Y,0.);
+            const FVector DeckEnd(Flight.Top.X,Flight.Top.Y,DeckZ);
+            RunnerStrip(Runner,Entrance,GroundStart);
+            RunnerStrip(Runner,Last.End,DeckEnd);
+
+            if (Flight.bSpiral)
+            {
+                const double Radius=FVector::Dist2D(First.Start,Flight.Center);
+                const double Inner=Radius-Half, Outer=Radius+Half;
+                const double PierTop=DeckZ+RailHeight;
+                PierCourse(Flight.Center,Slate,Inner+2.,0.,PierTop,true);
+                PierCourse(Flight.Center,Limestone,Inner+8.,0.,13.);
+                PierCourse(Flight.Center,Limestone,Inner+5.,25.,45.);
+                for (double Z=62.; Z<PierTop-48.; Z+=52.)
+                {
+                    PierCourse(Flight.Center,Granite,Inner+2.4,Z,Z+47.);
+                    PierCourse(Flight.Center,Iron,Inner+3.,Z+47.,Z+50.);
+                }
+                PierCourse(Flight.Center,Brass,Inner+5.,PierTop-40.,PierTop-32.);
+                PierCourse(Flight.Center,Limestone,Inner+11.,PierTop-31.,PierTop-8.);
+                PierCourse(Flight.Center,Slate,Inner+7.,PierTop-8.,PierTop+CopingReveal);
+                Lamp(Flight.Center+FVector(0,0,PierTop+41.));
+
+                for (const auto& Step : Flight.Steps)
+                {
+                    const double Z=Step.Start.Z;
+                    if (Step.bLanding)
+                    {
+                        const FVector Along=(Step.End-Step.Start).GetSafeNormal();
+                        const FVector Out=FVector::CrossProduct(FVector::UpVector,Along);
+                        const FVector Start=Step.Start-Along*12., End=Step.End+Along;
+                        Course(Granite,Start,End,Flight.Width,0.,Z,true);
+                        Course(Limestone,Start,End,Flight.Width,Z-6.,Z+.3);
+                        RunnerStrip(Runner,Start,End);
+                        for (double Side : {-1.,1.})
+                            StepGuard(Start+Out*Half*Side,End+Out*Half*Side,Out*Side,RailHeight);
+                        continue;
+                    }
+                    const FVector Begin=(Step.Start-Flight.Center).GetSafeNormal2D();
+                    const FVector Finish=(Step.End-Flight.Center).GetSafeNormal2D();
+                    const FVector Radial=(Begin+Finish).GetSafeNormal2D();
+                    const double Cos=FVector::DotProduct(Begin,Radial);
+                    const double Tan=FMath::Sqrt(FMath::Max(0.,1.-FMath::Square(Cos)))/Cos;
+                    const FRotator Facing(0.,Radial.Rotation().Yaw+90.,0.);
+                    auto Wedge = [&](EFinish Material, double Near, double Far, double Bottom, double Top,
+                        int32 Bands, bool bSolid=false)
+                    {
+                        // Taper the plan into short stone bands to follow the two radial nosings.
+                        // A slight overlap closes the joints between treads and the adjoining bands.
+                        for (int32 Band=0; Band<Bands; ++Band)
+                        {
+                            const double A=FMath::Lerp(Near,Far,double(Band)/Bands)*Cos;
+                            const double B=FMath::Lerp(Near,Far,double(Band+1)/Bands)*Cos;
+                            const FVector Center=Flight.Center+Radial*((A+B)*.5)+FVector(0,0,(Top+Bottom)*.5);
+                            Block(Material,Center,{2.*B*Tan+.5,B-A+.15,Top-Bottom},bSolid,Facing,bSolid);
+                        }
+                    };
+                    Wedge(Granite,Inner-2.,Outer,0.,Z,7,true);
+                    Wedge(Limestone,Inner,Outer,Z-7.,Z+.3,9);
+                    Wedge(Runner,Radius-RunnerWidth*.5,Radius+RunnerWidth*.5,Z+.4,Z+1.4,7);
+                    for (double Side : {-1.,1.})
+                    {
+                        const double Strip=Radius+(RunnerWidth*.5-6.)*Side;
+                        Wedge(Brass,Strip-1.5,Strip+1.5,Z+1.4,Z+2.,1);
+                    }
+                    const double Lip = Z+(Z<DeckZ ? StairRailHeight : RailHeight);
+                    const FVector RailCenter = Flight.Center+Radial*((Outer+GuardWidth*.5)*Cos)+FVector(0,0,Lip*.5);
+                    StepRails->AddInstance(FTransform(Facing,RailCenter,
+                        FVector(2.*(Outer+GuardWidth)*Cos*Tan+.5,GuardWidth*Cos+.15,Lip)/100.));
+                    Wedge(Limestone,Outer-2.,Outer+GuardWidth+3.,Lip-17.,Lip-3.,1);
+                    Wedge(Brass,Outer-1.,Outer+GuardWidth+2.,Lip-3.,Lip+CopingReveal,1);
+                    Wedge(Iron,Outer+GuardWidth,Outer+GuardWidth+1.,Z-21.,Z-16.,1);
+                    const FVector Nosing=Flight.Center+Begin*Radius+
+                        FVector::CrossProduct(FVector::UpVector,Begin)*4.+FVector(0,0,Z+1.8);
+                    Block(Brass,Nosing,{5,RunnerWidth,1.},false,FRotator(0,Begin.Rotation().Yaw+90.,0));
+                }
+                const FVector Radial=(First.Start-Flight.Center).GetSafeNormal2D();
+                Lamp(Flight.Center+Radial*(Outer+GuardWidth*.5)+FVector(0,0,First.Start.Z+StairRailHeight+37.));
+                continue;
+            }
+
+            for (int32 Index=0; Index<Flight.Steps.Num(); ++Index)
+            {
+                const auto& Step=Flight.Steps[Index];
+                const double Z=Step.Start.Z;
+                const FVector Along=(Step.End-Step.Start).GetSafeNormal();
+                const FVector Out=FVector::CrossProduct(FVector::UpVector,Along);
+                if (Step.bLanding && Flight.Steps.IsValidIndex(Index+1) && Flight.Steps[Index+1].bLanding)
+                {
+                    // A full square keeps both sides of the turn open up to the inside corner.
+                    const auto& Exit=Flight.Steps[++Index];
+                    const FVector Away=(Exit.End-Exit.Start).GetSafeNormal();
+                    const FVector Corner=Step.End;
+                    Course(Granite,Corner-Along*Half,Corner+Along*Half,Flight.Width,0.,Z,true);
+                    Course(Limestone,Corner-Along*Half,Corner+Along*Half,Flight.Width,Z-8.,Z+.3);
+                    RunnerStrip(Runner,Step.Start,Corner);
+                    RunnerStrip(Runner,Corner,Exit.End);
+                    const FVector Outside=Corner+(Along-Away)*Half;
+                    const FVector ExitEdge=Outside+Away*Flight.Width;
+                    const FVector RiseStart=ExitEdge-Away*Tread;
+                    StepGuard(Outside-Along*Flight.Width,Outside+Along*GuardWidth,-Away,RailHeight);
+                    StepGuard(Outside-Away*GuardWidth,RiseStart,Along,RailHeight);
+                    StepGuard(RiseStart,ExitEdge,Along,StairRailHeight);
+                    Block(Runner,Corner+FVector(0,0,2.),{124,124,1.});
+                    Block(Brass,Corner+FVector(0,0,3.),{67,67,1.},false,FRotator(0,45,0));
+                    Block(Iron,Corner+FVector(0,0,4.),{53,53,1.},false,FRotator(0,45,0));
+                    Block(Brass,Corner+FVector(0,0,5.),{44,5,1.});
+                    Block(Brass,Corner+FVector(0,0,5.),{5,44,1.});
+                    const FVector Post=Outside+(Along-Away)*GuardWidth*.5;
+                    Block(Limestone,Post+FVector(0,0,RailHeight-8.),{28,28,24.});
+                    Lamp(Post+FVector(0,0,RailHeight+37.));
+                    continue;
+                }
+                const FVector End=Step.End+(Index==Flight.Steps.Num()-1 ? Along : FVector::ZeroVector);
+                Course(Granite,Step.Start,End,Flight.Width,0.,Z,true);
+                Course(Limestone,Step.Start,End,Flight.Width,Z-7.,Z+.3);
+                RunnerStrip(Runner,Step.Start,End);
+                if (!Step.bLanding)
+                {
+                    Block(Runner,Step.Start+FVector(0,0,-9.),{2,RunnerWidth,18.},false,Along.Rotation());
+                    Block(Brass,Step.Start+Along*4.+FVector(0,0,1.8),{5,RunnerWidth,1.},false,Along.Rotation());
+                }
+                const bool bHasNext=Flight.Steps.IsValidIndex(Index+1);
+                const bool bRises=bHasNext && Flight.Steps[Index+1].Start.Z>Z;
+                FVector Turn=FVector::ZeroVector;
+                if (bHasNext && Flight.Steps[Index+1].bLanding && Flight.Steps.IsValidIndex(Index+2) &&
+                    Flight.Steps[Index+2].bLanding)
+                    Turn=Flight.Steps[Index+2].End-Flight.Steps[Index+2].Start;
+                for (double Side : {-1.,1.})
+                {
+                    const FVector Edge=Out*(Half*Side);
+                    // The short inside edge can see across the elbow to the
+                    // next flight, even though the landing itself is level.
+                    const bool bInsideTurn=FVector::DotProduct(Out*Side,Turn)>0.;
+                    StepGuard(Step.Start+Edge,End+Edge,Out*Side,bRises || bInsideTurn ? StairRailHeight : RailHeight);
+                    const FVector Face=Out*((Half+GuardWidth+1.)*Side);
+                    Course(Iron,Step.Start+Face,End+Face,2.,Z+9.,Z+16.);
+                }
             }
         }
         // A narrow physical stop behind the rungs blocks actors. It leaves

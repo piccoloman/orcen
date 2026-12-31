@@ -39,6 +39,8 @@ private:
     float Distance = 0.f;
     uint8 PreviousAction = 0;
     float CrouchAlpha = 0.f;
+    bool bLowMelee = false;
+    bool bLowHeld = false;
     float DeathTime = 0.f;
     float FallTime = 0.f;
     float LandingTime = 1.f;

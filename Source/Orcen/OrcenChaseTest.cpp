@@ -57,11 +57,13 @@ void AOrcenFighter::RunChaseTest()
         GetCharacterMovement()->StopMovementImmediately();
         FindComponentByClass<UOrcenVisuals>()->TickComponent(.25f,LEVELTICK_All,nullptr);
         Place(Above, {-1011.,-1495.,518.15}, 120.);
-        Place(Ground,{184.,-993.,98.15},-124.);
+        Check(!Above->HasSight(this),TEXT("the solid parapet blocks the old view into the courtyard"));
+        Place(Above,{-2045.,-155.,518.15},-36.);
+        Place(Ground,{-2150.,1000.,98.15},-124.);
         bool HeadOnly=false;
-        Check(Above->HasSight(this,false,&HeadOnly) && HeadOnly && Ground->GetDistanceTo(this) > T.SightDistance &&
-            Above->GetDistanceTo(Ground) < T.AlertRadius, TEXT("the crouched head alone clears the rail and tomb"));
-        Above->UpdateEnemy(T.DetectTime*3.f-.01f,this);
+        Check(Above->HasSight(this,false,&HeadOnly) && !HeadOnly && Ground->GetDistanceTo(this) > T.SightDistance &&
+            Above->GetDistanceTo(Ground) < T.AlertRadius, TEXT("only the guard at the ladder gap can see the crouched player"));
+        Above->UpdateEnemy(T.DetectTime*2.f-.01f,this);
         Check(!Ground->bAlerted && !Above->bHasContact,TEXT("an incomplete crouched sighting stays private"));
         Above->UpdateEnemy(.02f,this);
         Check(Above->bHasContact && Above->IsCalling() && Ground->IsListening() && Ground->ReportSourceId() == 5 &&
@@ -187,9 +189,38 @@ void AOrcenFighter::RunChaseTest()
     Ground->EndSearch();
     Heavy->EndSearch();
 
+    const FVector Report(0.,0.,98.15);
+    // One guard sees the player arriving. The other looks back along
+    // the same path only after the player has stopped, then arrives first.
+    for (bool bNearby : {true,false})
+    {
+        Place(Ground,{-600.,0.,98.15},0.);
+        Place(Heavy,{1500.,0.,98.15},180.);
+        SetActorLocation(Report);
+        GetCharacterMovement()->Velocity = FVector(180.,0.,0.);
+        Ground->UpdateEnemy(.05f,this);
+        GetCharacterMovement()->StopMovementImmediately();
+        Ground->UpdateEnemy(.05f,this);
+        Place(Heavy,{500.,0.,98.15},180.);
+        Heavy->UpdateEnemy(.05f,this);
+        Check(Ground->bHasContact && Heavy->bHasContact && Ground->LastKnown.Equals(Heavy->LastKnown) &&
+            Ground->SearchHeading.X > .99 && Heavy->SearchHeading.X < -.99 &&
+            Ground->HasObservedHeading() && !Heavy->HasObservedHeading(),
+            TEXT("a late stationary sighting can give the opposite bearing at the very same point"));
+        SetActorLocation({0.,-2200.,98.15});
+        if (!bNearby) Place(Ground,{-1800.,0.,98.15},0.);
+        Ground->UpdateEnemy(.35f,this);
+        Place(Heavy,Report,180.);
+        Heavy->UpdateEnemy(.35f,this);
+        Check(Heavy->bInspecting && Heavy->IsSearchLeader() &&
+            (bNearby ? Heavy->SearchHeading.X > .99 : Heavy->SearchHeading.X < -.99),
+            bNearby ? TEXT("the first arrival follows the movement its nearby teammate saw") :
+                TEXT("a distant witness cannot silently correct the inspector's estimate"));
+        Heavy->EndSearch();
+    }
+
     // Feed the same 26 seconds of approach time to a pinned leader and a
     // helper making slow, steady progress. Both lose sight on the first step.
-    const FVector Report(0.,0.,98.15);
     Place(Ground,{-950.,0.,98.15},0.);
     Place(Heavy,{1250.,0.,98.15},180.);
     SetActorLocation(Report);
@@ -328,6 +359,212 @@ void AOrcenFighter::RunChaseTest()
         Idle->SearchPartyId() == Far->SearchPartyId() && Heavy->SearchPartyId() == Sweep &&
         Heavy->bInspecting && Heavy->LastKnown.Equals(Report) && !Heavy->IsListening(),
         TEXT("a priest sighting starts a local pursuit while the distant inspection continues"));
+
+    Ground->EndSearch();
+    Idle->EndSearch();
+    const FVector Corner(-2167.982,-1405.681,518.15);
+    Place(Ground,Corner,0.);
+    Ground->Face(FVector::RightVector,.05f);
+    Check(FMath::IsNearlyEqual(Ground->GetActorRotation().Yaw,16.,.01),
+        TEXT("an unalerted patrol keeps its 320 degree turn rate"));
+    bCrouchedStance = false;
+    Place(this,Corner+FVector(-90.,90.,0.),0.);
+    Ground->SetActorRotation(FRotator(0.,75.,0.));
+    Ground->bRecognizedPlayer = true;
+    Ground->UpdateEnemy(.05f,this);
+    Check(Ground->bHasContact && Ground->Action==EOrcenAction::Idle &&
+        FMath::IsNearlyEqual(Ground->GetActorRotation().Yaw,119.,.01),
+        TEXT("a free acolyte facing a visible attacker adds the combat bonus to its own rate"));
+    Ground->StartSwing();
+    SetActorLocation(Corner+FVector(-130.,0.,0.));
+    Ground->Advance(.05f,this);
+    Check(Ground->IsWindup() && FMath::IsNearlyEqual(Ground->GetActorRotation().Yaw,149.,.01),
+        TEXT("the same acolyte still turns at 600 degrees per second while drawing the weapon"));
+
+    // 21:25:54, second pass behind the gallery acolyte. Replay the end of
+    // the parry stagger. The last two audible positions are behind the guard.
+    // By the end of the stagger the player has already stopped for a swing.
+    const FVector Seen(-2193.792,-1479.384,518.15), Stopped(-2245.974,-1403.285,518.15);
+    const FVector Inspection(-2180.437,-1453.012,518.15);
+    struct FPassSample { double Time; FVector GuardPos, PlayerPos; };
+    const FPassSample Path[] = {
+        {26.0015,Corner,Stopped},
+        {26.0324,{-2168.081,-1407.427,518.15},Stopped},
+        {26.1347,{-2175.441,-1439.731,518.15},Stopped},
+        {26.1675,Inspection,Stopped},
+        {26.4053,Inspection,Stopped}, // player recovery ends
+        {26.4421,Inspection,{-2245.482,-1405.875,518.15}},
+        {26.4925,Inspection,{-2248.767,-1415.386,518.15}} // grab input
+    };
+    for (bool bQuiet : {false,true})
+    {
+        bCrouchedStance = bQuiet;
+        Ground->EndSearch();
+        Place(Ground,Corner,-41.88);
+        Place(this,Seen,70.29);
+        // The first inspection records the heading observed at contact loss.
+        GetCharacterMovement()->Velocity = FVector(-.952,.307,0.)*200.;
+        Ground->Alert(this);
+        Ground->StartSwing();
+        Ground->SetAction(EOrcenAction::Stagger,.281f);
+        auto Sample = [&](float Seconds, FVector Position, FVector Velocity)
+        {
+            SetActorLocation(Position);
+            GetCharacterMovement()->Velocity = Velocity;
+            Ground->UpdateEnemy(Seconds,this);
+            Ground->Advance(Seconds,this);
+        };
+        Sample(.110f,{-2229.086,-1454.195,518.15},{-172.491,222.,0.});
+        Sample(.075f,{-2242.822,-1427.825,518.15},{-53.983,265.576,0.});
+        Sample(.097f,Stopped,FVector::ZeroVector);
+        Check(Ground->Action==EOrcenAction::Idle && !Ground->bHasContact && Ground->LastKnown.Equals(Seen) &&
+            FMath::IsNearlyEqual(Ground->GetActorRotation().Yaw,-41.88,.01),
+            TEXT("the parry stagger prevents turning toward the runner"));
+
+        // Compare audible and quiet movement on the same path. Stop on
+        // contact because the real pursuit can diverge from that point.
+        double FirstSight = -1.;
+        int32 Segment = 1;
+        for (double Now=Path[0].Time; Now<Path[UE_ARRAY_COUNT(Path)-1].Time; )
+        {
+            const double Next = FMath::Min(Now+Dt,Path[UE_ARRAY_COUNT(Path)-1].Time);
+            while (Next>Path[Segment].Time) ++Segment;
+            const auto& A = Path[Segment-1];
+            const auto& B = Path[Segment];
+            const double Alpha = (Next-A.Time)/(B.Time-A.Time);
+            Ground->SetActorLocation(FMath::Lerp(A.GuardPos,B.GuardPos,Alpha));
+            Sample(Next-Now,FMath::Lerp(A.PlayerPos,B.PlayerPos,Alpha),(B.PlayerPos-A.PlayerPos)/(B.Time-A.Time));
+            if (Now==Path[0].Time)
+                Check(!Ground->bHasContact && Ground->LastKnown.Equals(Seen) &&
+                    FMath::IsNearlyEqual(Ground->GetActorRotation().Yaw,-41.88-(Next-Now)*600.,.01),
+                    TEXT("after recovery the acolyte turns at the combat rate without instant contact"));
+            if (Ground->bHasContact) { FirstSight = Next; break; }
+            Now = Next;
+        }
+        UE_LOG(LogTemp,Display,TEXT("ORCEN_CHASE_TEST 21:25:54 quiet %d step %.5f first sight %.4f (-1 unseen) searching %d yaw %.1f"),
+            bQuiet,Dt,FirstSight,Ground->bSearching,Ground->GetActorRotation().Yaw);
+        SetActorRotation(FRotator(0.,-90.42,0.));
+        if (!bQuiet)
+        {
+            Attack();
+            Check(FirstSight>26.0015 && Ground->bHasContact && IsWindup() && !Ground->IsHeld(),
+                TEXT("the audible rear pass is spotted before it can become a takedown"));
+        }
+        else
+        {
+            Check(FirstSight<0. && Ground->bInspecting && !GetStealthTarget(),
+                TEXT("a silent rear pass stays unseen but cannot ambush during the first post-melee inspection"));
+            // Separate behind the parapet for the remainder of the inspection.
+            // Stage a fresh, quiet approach on a later search leg.
+            Place(this,{-1570.,-1020.,98.15},0.);
+            bool bRemainedUnseen = !Ground->HasSight(this);
+            for (float Away=0.f; Away<1.1f && Ground->bInspecting; Away+=Dt)
+            {
+                Ground->UpdateEnemy(Dt,this);
+                bRemainedUnseen &= !Ground->bHasContact;
+            }
+            const FVector Ahead = Ground->GetActorForwardVector();
+            Place(this,Ground->GetActorLocation()-Ahead*115.,Ahead.Rotation().Yaw);
+            Check(bRemainedUnseen && !Ground->bInspecting && Ground->bSearching && GetStealthTarget()==Ground,
+                TEXT("a fresh silent approach can still ambush after the first inspection ends"));
+        }
+    }
+
+    // Circle with movement input, then stress the upper bound with a
+    // full-speed sprint tangent even at capsule contact. Guards run their
+    // actual attacks, including committed lunges, recovery and damage.
+    Ground->EndSearch();
+    auto Move = [Dt](AOrcenFighter* Fighter)
+    {
+        auto* Movement = Fighter->GetCharacterMovement();
+        Movement->TickComponent(Dt,LEVELTICK_All,&Movement->PrimaryComponentTick);
+    };
+    struct FCircle { float Speed; bool bParried, bLimit=false, bTurnIn=false; };
+    const FCircle Circles[] = {
+        {T.WalkSpeed,false}, {T.WalkSpeed,true},
+        {T.SprintSpeed,false}, {T.SprintSpeed,true},
+        {T.SprintSpeed,false,true}, {T.SprintSpeed,true,true},
+        {T.CrouchSprintSpeed,true}, {T.CrouchSprintSpeed,true,false,true}
+    };
+    for (AOrcenFighter* Guard : {Relay,Ground,Heavy})
+        Place(Guard,{1700.,Guard->GuardId*120.,98.15},0.);
+    const FVector Center(-850.,0.,98.15);
+    for (AOrcenFighter* Guard : {Relay,Ground,Heavy})
+    {
+        int32 WalkHits=0, SprintMisses=0;
+        for (double Sign : {-1.,1.})
+        for (const auto& [Speed,bParried,bLimit,bTurnIn] : Circles)
+        {
+            const bool bQuiet = Speed==T.CrouchSprintSpeed;
+            constexpr double Radius = 78.5;
+            Place(Guard,Center,0.);
+            Place(this,Center+FVector(Radius,0.,0.),180.);
+            Guard->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+            GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+            HP = MaxHP;
+            Stamina = MaxStamina;
+            bCrouchedStance = false;
+            Guard->bRecognizedPlayer = true;
+            Guard->Alert(this);
+            Guard->StartSwing();
+            if (bParried) Guard->SetAction(EOrcenAction::Stagger,T.CounterWindow+.22f);
+
+            bool bLost=false, bRegained=false, bThreat=false;
+            float FirstOffer=-1.f;
+            double Arc=0., Peak=0.;
+            int32 Strikes=0;
+            for (float Now=0.f; Now<4.8f && IsAlive(); Now+=Dt)
+            {
+                const FVector Out = (GetActorLocation()-Guard->GetActorLocation()).GetSafeNormal2D();
+                const bool bFree = Action==EOrcenAction::Idle;
+                // Switch to sneak only after leaving the cone, while still
+                // circling at close range. Log this separately from running.
+                bCrouchedStance = bQuiet && bLost;
+                UpdateSprint(Dt,bFree && (Speed==T.SprintSpeed || bCrouchedStance));
+                const float Pace = bSprinting ? Speed : T.WalkSpeed;
+                if (bLimit)
+                {
+                    const FVector Next = Out.RotateAngleAxis(Sign*FMath::RadiansToDegrees((bFree?Pace:0.)*Dt/Radius),FVector::UpVector);
+                    SetActorLocationAndRotation(Guard->GetActorLocation()+Next*Radius,(-Next).Rotation());
+                    GetCharacterMovement()->Velocity = FVector::CrossProduct(FVector::UpVector,Next)*(Sign*(bFree?Pace:0.));
+                }
+                else
+                {
+                    const FVector Tangent = FVector::CrossProduct(FVector::UpVector,Out)*Sign;
+                    const FVector Input = bTurnIn && Now>=1.f && Now<1.3f ? -Out : (Tangent-Out*.65).GetSafeNormal2D();
+                    GetCharacterMovement()->MaxWalkSpeed = Pace;
+                    if (bFree)
+                    {
+                        AddMovementInput(Input,1.f,true);
+                        Face(Input,Dt);
+                    }
+                    Move(this);
+                }
+                Peak=FMath::Max(Peak,GetVelocity().Size2D());
+                Guard->UpdateEnemy(Dt,this);
+                const EOrcenAction Before = Guard->Action;
+                Guard->Advance(Dt,this);
+                if (!bLimit) Move(Guard);
+                Arc+=Sign*FMath::FindDeltaAngleDegrees(Out.Rotation().Yaw,(GetActorLocation()-Guard->GetActorLocation()).Rotation().Yaw);
+                if (Before!=EOrcenAction::Strike && Guard->Action==EOrcenAction::Strike) ++Strikes;
+                bLost |= !Guard->bHasContact;
+                bRegained |= bLost && Guard->bHasContact;
+                bThreat |= bRegained && Guard->IsWindup() && Guard->bHasContact;
+                Advance(Dt,this);
+                if (FirstOffer<0.f && GetStealthTarget()==Guard) FirstOffer=Now;
+            }
+            const int32 Hits = FMath::RoundToInt((MaxHP-HP)/T.Enemies[Guard->Kind-1].Damage);
+            if (Speed==T.WalkSpeed) WalkHits+=Hits;
+            if (Speed==T.SprintSpeed && !bLimit) SprintMisses+=Strikes-Hits;
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_CHASE_TEST orbit #%d speed %.0f sign %.0f parried %d limit %d inward %d arc %.0f peak %.0f strikes %d hits %d regained %d threat %d first offer %.3f"),
+                Guard->GuardId,Speed,Sign,bParried,bLimit,bTurnIn,Arc,Peak,Strikes,Hits,bRegained,bThreat,FirstOffer);
+            Check(FirstOffer<0.f && (!bLost || (bRegained && bThreat)) && Strikes>0 && Arc>360.,
+                TEXT("a sustained circle cannot turn into a free rear grab and draws another attack"));
+            Guard->EndSearch();
+        }
+        Check(WalkHits>0 && SprintMisses>0,TEXT("walking can be punished but a committed blow remains dodgeable"));
+        Place(Guard,{1700.,Guard->GuardId*120.,98.15},0.);
+    }
     Finish();
 }
 #endif

@@ -94,14 +94,15 @@ void AOrcenFighter::RunPriestTest()
         // nearby post, but are away on patrol during the initial call.
         Heavy->Home={450.,1050.,98.15};
         Heavy->PatrolEnd={-70.,1050.,98.15};
-        const FVector Start(-1720.,1050.,98.15);
+        // Stage the first sighting in the open lane beside the low passage.
+        const FVector Start(-1720.,1350.,98.15);
         Place(Healer,Start);
-        SetActorLocation({-1900.,1050.,98.15});
+        SetActorLocation({-1900.,Start.Y,98.15});
         Healer->UpdateEnemy(T.DetectTime+.01f,this);
         if (!Healer->SeekingGuards() || !Healer->PriestGoal().Equals(Heavy->PatrolEnd,1.))
             return Finish(false,TEXT("expected the nearer patrol endpoint first"));
         SetActorLocation(Hidden);
-        Healer->SetActorLocation({-1450.,1050.,98.15});
+        Healer->SetActorLocation({-1450.,Start.Y,98.15});
         Healer->UpdateEnemy(.05f,this);
         if (Healer->bHasContact || !Healer->PriestGoal().Equals(Heavy->Home,1.))
             return Finish(false,TEXT("an unanswered call should also cover the adjacent post"));
@@ -606,10 +607,35 @@ void AOrcenFighter::RunPriestTest()
     {
         if (Healer->PriestProtector()!=Acolyte || Healer->GetDistanceTo(Acolyte)>350. ||
             Healer->GetVelocity().Size2D()>1.) return;
+        // The stationary leader faces west. Sample a cell behind the guard
+        // from the priest's position, using the actual escort update path.
+        const FVector Cell = ScanPoint + FVector(100.,0.,0.);
+        const int32 Index = Acolyte->CoveragePoints().IndexOfByPredicate([&](const FVector& Point)
+            { return Point.Equals(Cell,1.); });
+        if (Index == INDEX_NONE) return Finish(false,TEXT("missing gallery sample behind the search leader"));
+        const float Radius = Acolyte->CoverageRadius(), Deadline = Acolyte->SearchSecondsLeft();
+        const FRotator PreviousFacing = Healer->GetActorRotation(), TowardCell = (Cell-Pos).Rotation();
+        for (int32 Batch = 0; Batch < 32 && !Acolyte->SearchCellSeen(Cell); ++Batch)
+        {
+            Healer->SetActorRotation(TowardCell);
+            Healer->UpdateEnemy(.12f,this);
+        }
+        using OrcenCoverage::EDebugMark;
+        Healer->SetActorRotation(TowardCell);
+        const auto Looking = OrcenCoverage::DebugMarkAt(*Acolyte,Cell);
+        Healer->SetActorRotation(TowardCell + FRotator(0.,180.,0.));
+        const auto Turned = OrcenCoverage::DebugMarkAt(*Acolyte,Cell);
+        Healer->SetActorRotation(PreviousFacing);
+        if (Acolyte->CoverageSamples()[Index] != Healer->GuardId || Healer->SearchContribution() <= 0 ||
+            Looking != EDebugMark::Visible || Turned != EDebugMark::Past)
+            return Finish(false,TEXT("priest sight contributes live and historical coverage to the shared map"));
+        if (Healer->bFanningOut || Healer->SearchPartyId() || !Healer->CoverageSamples().IsEmpty() ||
+            Radius != Acolyte->CoverageRadius() || Deadline != Acolyte->SearchSecondsLeft())
+            return Finish(false,TEXT("priest sight changed the party size, deadline, or sector ownership"));
         // 22:49:49, encounter two. Replay the stationary leader's 346°
         // scan on the gallery. The old priest ran 527 cm in 1.01 seconds.
         Acolyte->SetActorRotation(FRotator(0.,-147.,0.));
-        Next(EStep::Scan,TEXT("followed the acolyte leading the search instead of the heavy"));
+        Next(EStep::Scan,TEXT("followed the search leader and shared gallery coverage while escorting"));
         return;
     }
     if (Step==EStep::Scan)

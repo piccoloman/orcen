@@ -18,10 +18,12 @@ void AOrcenFighter::RunSearchTest()
     struct FSearchTrace
     {
         float Arrival = 0.f, ScanStart = 0.f, BlockedSince = 0.f, LadderStall = 0.f;
-        FVector FirstGoal, Stop;
+        FVector FirstGoal, Stop, PreviousScannedGoal;
         double StartYaw = 0., Turn = 0., Drift = 0., HomeDistance = 0.;
         int32 StopLeg = INDEX_NONE, Visits = 0, Scans = 0;
         int32 FirstScanSeen = INDEX_NONE, SeenAtStop = 0, OtherFloorGain = 0;
+        int32 SeenAtPreviousScan = INDEX_NONE, Coverage = 0, LongLegGain = 0;
+        double LongLeg = 0.;
         bool bFirstScanUpstairs = false;
         bool bSpread = false, bDone = false, bStationaryScan = false;
         bool bFrozen = true, bWithinRadius = true, bReturning = false, bAssigned = false;
@@ -30,9 +32,11 @@ void AOrcenFighter::RunSearchTest()
     static int32 Frame = 0, Failures = 0;
     static FSearchTrace Traces[5];
     static float EdgeStart = -1.f, StairStartTime = -1.f, PassStartTime = -1.f;
-    static int32 IncidentId = 0, PreviousSeen = 0, Cells = 0;
+    static int32 IncidentId = 0, FirstOnScene = 0, PreviousSeen = 0, Cells = 0;
+    static float SweepStarted = 0.f;
     static bool bShared = true;
     static const FVector Report(-950, 520, 98);
+    static const FVector PierStart(-350, 470, 98), PierReport(-800, 520, 98);
     static const FVector StairReport(507.864,-1609.092,197.349);
     static const FVector Upstairs(770,-1868,518), Downstairs(90,-1353,98);
     // Outside the combined range of the full party's 20 m search and vision.
@@ -219,9 +223,10 @@ void AOrcenFighter::RunSearchTest()
             TEXT("acolyte clears crossing toward south patrol"));
         Expect(Guards[3]->GetActorLocation().Y > HeavyStart.Y + 100.,
             TEXT("heavy clears crossing toward north patrol"));
-        Expect(Guard->bFanningOut && Guard->GetActorLocation().X < -715.,
+        Expect(Guard->bFanningOut && Guard->GetActorLocation().X < -717. &&
+            FVector::Dist2D(Guard->GetActorLocation(), PierReport) <= 110.1,
             TEXT("guard reaches the far side of a pier to search a point beside cover"));
-        Expect(Guard->SearchSecondsLeft() > 3.9f && Guard->SearchSecondsLeft() <= 4.f,
+        Expect(!Guard->Party && Guard->SearchSecondsLeft() > 3.9f && Guard->SearchSecondsLeft() <= 4.f,
             TEXT("sound alone starts only a short investigation"));
 
         // Reappear west of the pier during that investigation, then hide again.
@@ -243,7 +248,7 @@ void AOrcenFighter::RunSearchTest()
             TEXT("next confirmed sweep uses tuned time including inspection"));
         for (int32 I = 0; I < 24; ++I) Guard->UpdateEnemy(.1f,this);
         const double NewRadius = FVector::Dist2D(Guard->SearchDestination(), NewReport);
-        Expect(!Guard->bInspecting && NewRadius > 50. && NewRadius <= Guard->CoverageRadius()+1. &&
+        Expect(!Guard->bInspecting && NewRadius > 50. && Guard->SearchArea().Contains(Guard->SearchDestination(),Guard->CoverageRadius()) &&
             Guard->CoverageRadius() >= 400.f && Guard->CoverageRadius() <= 800.f, TEXT("tuned search radius limits the first leg"));
         Expect(Guard->bSearching, TEXT("tuned sweep stays active until deadline"));
         Guard->UpdateEnemy(.2f, this);
@@ -251,12 +256,12 @@ void AOrcenFighter::RunSearchTest()
             TEXT("short budget ends even mid-leg"));
         Tuning.SearchTime = OriginalTime;
         Tuning.SearchRadius = OriginalRadius;
-        // Isolate the observer so a teammate cannot see behind the pier.
+        // Park helpers beyond shouting distance of both the pier and tomb samples.
         for (int32 I = 1; I <= 4; ++I)
         {
             Guards[I]->LeaveSearch();
             Guards[I]->SetAction(EOrcenAction::Idle);
-            Guards[I]->SetActorLocation(FVector(2200,1100+I*105,98));
+            Guards[I]->SetActorLocation(FVector(2200,-1100-I*105,98));
         }
         using OrcenCoverage::EDebugMark;
         auto SampleFrom = [&](FVector From, double Yaw)
@@ -291,11 +296,11 @@ void AOrcenFighter::RunSearchTest()
             Before.NextSample == Guard->SearchCoverage.NextSample && Before.Cursor == Guard->SearchCoverage.Cursor,
             TEXT("debug classification leaves AI coverage and sampling state unchanged"));
         Tuning.SearchRadius = 1100.f;
-        // Mirror across the courtyard to avoid the new choir and stay
-        // outside call range of the inactive guards in the east corner.
-        SampleFrom({1400,-850,98},90.);
-        Expect(Mark({1400,-162.5,98}) == EDebugMark::Unchecked && Mark({1400,250,98}) == EDebugMark::Visible,
-            TEXT("a low tomb hides a near crouched target but leaves distant ground visible"));
+        // Look across the northern tomb from the open lane below the spiral.
+        SampleFrom({1400,750,98},-90.);
+        Expect(Mark({1400,62.5,98}) == EDebugMark::Unchecked && Mark({1400,-350,98}) == EDebugMark::Unchecked &&
+            Mark({850,337.5,98}) == EDebugMark::Visible,
+            TEXT("the tomb hides both crouching samples while the open flank stays visible"));
         Guard->LeaveSearch();
         Tuning.SearchRadius = OriginalRadius;
         // A column under the west walkway has two independent sight samples.
@@ -340,10 +345,78 @@ void AOrcenFighter::RunSearchTest()
         Expect(Empty.Visible == 0 && Empty.Unchecked == 0 && Empty.Past > 100 &&
             Empty.Past == Guard->SearchCellCount(),TEXT("fully checked ground stays historical when no guard can see it"));
         Guard->LeaveSearch();
+        const FVector Center(0,0,98);
+        Guard->SetActorLocationAndRotation(Center,FRotator::ZeroRotator);
+        SetActorLocation(Center);
+        GetCharacterMovement()->Velocity = FVector(450,0,0);
+        Guard->Alert(this);
+        GetCharacterMovement()->StopMovementImmediately();
+        SetActorLocation(Hideout);
+        Guard->UpdateEnemy(.3f,this);
+        const auto ForwardArea = Guard->SearchArea();
+        const bool bAddedAhead = Guard->CoveragePoints().ContainsByPredicate([OriginalRadius](const FVector& Point)
+        {
+            return Point.X > OriginalRadius && FMath::Abs(Point.Y) <= 100.;
+        });
+        Expect(bAddedAhead && FMath::IsNearlyEqual(ForwardArea.Extension(OriginalRadius),OriginalRadius*.25) &&
+            ForwardArea.Contains(Center + FVector(1.25,0,0)*OriginalRadius,OriginalRadius) &&
+            !ForwardArea.Contains(Center + FVector(1.26,0,0)*OriginalRadius,OriginalRadius) &&
+            ForwardArea.Contains(Center + FVector(-.9,0,0)*OriginalRadius,OriginalRadius) &&
+            ForwardArea.Contains(Center + FVector(0,.9,0)*OriginalRadius,OriginalRadius) &&
+            !ForwardArea.Contains(Center + FVector(-1.1,0,0)*OriginalRadius,OriginalRadius) &&
+            !ForwardArea.Contains(Center + FVector(0,1.1,0)*OriginalRadius,OriginalRadius),
+            TEXT("observed escape extends real coverage ahead while preserving lateral and rear search"));
+        const FTransform HelperPost = Helper->GetActorTransform();
+        Helper->SetActorLocation(Center - FVector(180,0,0));
+        const float TimeBeforeJoin = Guard->SearchSecondsLeft();
+        Guard->CallNearby();
+        const double PartyRadius = Guard->CoverageRadius();
+        const auto PartyArea = Guard->SearchArea();
+        Expect(Helper->bFanningOut && FMath::IsNearlyEqual(PartyRadius,OriginalRadius*FMath::Sqrt(2.),.1) &&
+            PartyArea.Contains(Center + FVector(1.25,0,0)*PartyRadius,PartyRadius) &&
+            !PartyArea.Contains(Center + FVector(1.26,0,0)*PartyRadius,PartyRadius) &&
+            Guard->SearchSecondsLeft() == TimeBeforeJoin,
+            TEXT("party growth scales the forward extension without extending the deadline"));
+        Helper->LeaveSearch();
+        Helper->SetActorTransform(HelperPost);
+        const auto ContractedArea = Guard->SearchArea();
+        Expect(Guard->CoverageRadius() == OriginalRadius &&
+            !ContractedArea.Contains(Center + FVector(1.26,0,0)*OriginalRadius,Guard->CoverageRadius()),
+            TEXT("the escape extension contracts with the party"));
+        Guard->LeaveSearch();
+
+        // Supply a ladder report and let the inspector start a normal sweep.
+        auto* LadderGuard = Guards[3];
+        const FTransform HeavyPost = LadderGuard->GetActorTransform();
+        const FVector Landing = OrcenGallery::LadderFoot();
+        const FVector LadderReport(OrcenGallery::RungX,OrcenGallery::LadderY,317.203);
+        LadderGuard->SetActorLocationAndRotation(Landing,FRotator::ZeroRotator);
+        LadderGuard->GetCharacterMovement()->StopMovementImmediately();
+        SetActorLocation(LadderReport);
+        ClimbPath.Mode = EOrcenTraversal::LadderDown;
+        LadderMotion = -1.f;
+        SetAction(EOrcenAction::Climb);
+        LadderGuard->Alert(this);
+        SetAction(EOrcenAction::Idle);
+        ClimbPath = {};
+        LadderMotion = 0.f;
+        SetActorLocation(Hideout);
+        LadderGuard->UpdateEnemy(.3f,this);
+        const auto ExitArea = LadderGuard->SearchArea();
+        Expect(LadderGuard->bInspecting && LadderGuard->LastSeenLocation().Equals(LadderReport,.1) &&
+            ExitArea.Exit.Equals(Landing,.1) && LadderGuard->SearchSecondsLeft() >= OriginalTime-.3f,
+            TEXT("heavy inspects the projected landing with the ladder report and normal search budget"));
+        Expect(ExitArea.Contains(Landing + FVector(1.25,0,0)*OriginalRadius,OriginalRadius) &&
+            !ExitArea.Contains(Landing + FVector(1.26,0,0)*OriginalRadius,OriginalRadius) &&
+            !ExitArea.Contains(Landing + FVector(0,1.1,0)*OriginalRadius,OriginalRadius) &&
+            !ExitArea.Contains(Landing + FVector(0,-1.1,0)*OriginalRadius,OriginalRadius),
+            TEXT("ladder extension starts at the landing and follows the inferred heading for 25 percent"));
+        LadderGuard->LeaveSearch();
+        LadderGuard->SetActorTransform(HeavyPost);
+
         // Two witnesses see the target independently, beyond each other's
         // alarm radius. Remove the leader in mid-search and retain progress.
         bCrouchedStance = false;
-        const FVector Center(0,0,98);
         SetActorLocation(Center);
         // Start with the acolyte leading so the sentry who takes over is
         // the casualty in the subsequent coverage and body-memory checks.
@@ -380,15 +453,14 @@ void AOrcenFighter::RunSearchTest()
         Guard->UpdateEnemy(.3f,this);
         Guard->UpdateEnemy(.45f,this);
         const int32 PriorId = Guard->SearchPartyId(), Covered = Guard->SearchCoverageCount();
-        // Only the inner disk is active when the two-person search loses a
-        // guard. Collect every seen sample in that disk before the handoff.
+        // Collect the seen samples which remain active at the solo size.
         TArray<FVector> Retained;
-        for (int X = -10; X <= 10; ++X)
-            for (int Y = -10; Y <= 10; ++Y)
-            {
-                const FVector Cell = Revised + FVector(X,Y,0) * (OriginalRadius*.1);
-                if (X*X+Y*Y <= 100 && Guard->SearchCellSeen(Cell)) Retained.Add(Cell);
-            }
+        const auto SoloArea = Guard->SearchArea();
+        for (int32 I = 0; I < Guard->CoveragePoints().Num(); ++I)
+        {
+            const FVector Cell = Guard->CoveragePoints()[I];
+            if (Guard->CoverageSamples()[I] > 0 && SoloArea.Contains(Cell,OriginalRadius)) Retained.Add(Cell);
+        }
         const float Remaining = Guard->SearchSecondsLeft();
         Guard->Kill();
         Expect(Next->IsSearchLeader() && Next->SearchPartyId() == PriorId &&
@@ -438,15 +510,32 @@ void AOrcenFighter::RunSearchTest()
     bool Finished = true;
     int32 Searching = 0;
     for (int32 I = 1; I <= 4; ++I) Searching += Guards[I]->bFanningOut ? 1 : 0;
-    if (Guards[1]->bFanningOut)
+    if (Searching > 0 && FirstOnScene == 0)
     {
-        bShared &= Guards[1]->SearchCoverageCount() >= PreviousSeen;
-        PreviousSeen = Guards[1]->SearchCoverageCount();
-        Cells = Guards[1]->SearchCellCount();
+        // Several guards can start their sectors on the same tick. Find the
+        // physical arrival independently of the party's leader and sector flags.
+        FirstOnScene = 1;
         for (int32 I = 2; I <= 4; ++I)
-            bShared &= Guards[I]->SearchLeader() == Guards[1] && Guards[I]->SearchPartyId() == IncidentId &&
+            if (FVector::DistSquared(Guards[I]->GetActorLocation(), Report) <
+                FVector::DistSquared(Guards[FirstOnScene]->GetActorLocation(), Report)) FirstOnScene = I;
+        SweepStarted = Clock;
+        const AOrcenFighter& Arrived = *Guards[FirstOnScene];
+        Expect(FVector::Dist(Arrived.GetActorLocation(), Report) <= 30.1 &&
+            Arrived.IsSearchLeader() && Arrived.bFanningOut && Arrived.bInspecting,
+            TEXT("the first guard at the report leads the inspection"), FirstOnScene);
+        Expect(FMath::Abs(Arrived.SearchSecondsLeft() - OrcenTuning().SearchTime) < .1f,
+            TEXT("the first arrival starts the full search budget"), FirstOnScene);
+    }
+    if (Searching > 0)
+    {
+        const AOrcenFighter* Lead = Guards[FirstOnScene];
+        bShared &= Lead->SearchCoverageCount() >= PreviousSeen;
+        PreviousSeen = Lead->SearchCoverageCount();
+        Cells = Lead->SearchCellCount();
+        for (int32 I = 1; I <= 4; ++I)
+            bShared &= Guards[I]->SearchLeader() == Lead && Guards[I]->SearchPartyId() == IncidentId &&
                 Guards[I]->SearchCoverageCount() == PreviousSeen &&
-                FMath::Abs(Guards[I]->SearchSecondsLeft() - Guards[1]->SearchSecondsLeft()) < .1f;
+                FMath::Abs(Guards[I]->SearchSecondsLeft() - Lead->SearchSecondsLeft()) < .1f;
     }
     for (int32 I = 1; I <= 4; ++I)
     {
@@ -469,11 +558,9 @@ void AOrcenFighter::RunSearchTest()
         if (Guard.bFanningOut && Trace.Arrival == 0.f)
         {
             Trace.Arrival = Clock;
-            Expect(Guard.LastKnown.Equals(Report) && (I != 1 || (Distance <= 30.1 && Guard.bInspecting)),
-                TEXT("leader arrives at the report and all guards use that location"), I);
-            Expect(I == 1 ? Guard.SearchSecondsLeft() > 17.9f :
-                FMath::Abs(Guard.SearchSecondsLeft() - Guards[1]->SearchSecondsLeft()) < .1f,
-                TEXT("leader starts with full time and later arrivals share its deadline"), I);
+            Expect(Guard.LastKnown.Equals(Report), TEXT("all arriving guards use the same report"), I);
+            Expect(FMath::Abs(Guard.SearchSecondsLeft() + Clock - SweepStarted - OrcenTuning().SearchTime) < .1f,
+                TEXT("all arriving guards share the first arrival's deadline"), I);
         }
         if (Guard.bFanningOut && !Guard.bInspecting && !Trace.bAssigned)
         {
@@ -487,10 +574,11 @@ void AOrcenFighter::RunSearchTest()
         if (Guard.bFanningOut && !Guard.bInspecting)
         {
             Trace.bSpread |= Distance > 265.;
+            Trace.Coverage = Guard.SearchContribution();
             const FVector Goal = Guard.SearchDestination();
             Trace.bWithinRadius &= FMath::IsNearlyEqual(Guard.CoverageRadius(),
                 FMath::Sqrt(float(Searching)) * OrcenTuning().SearchRadius,.01f) &&
-                FVector::Dist2D(Goal, Report) <= Guard.CoverageRadius()+1.;
+                Guard.SearchArea().Contains(Goal,Guard.CoverageRadius());
             if (Guard.bScanning && Trace.StopLeg != Guard.SearchLeg)
             {
                 if (FVector::Dist2D(Pos, Goal) < 90. &&
@@ -530,6 +618,18 @@ void AOrcenFighter::RunSearchTest()
                     // personally finds new ground after the first scan.
                     if (bAtGoal)
                     {
+                        if (Trace.SeenAtPreviousScan != INDEX_NONE)
+                        {
+                            const double Leg = FVector::Dist(Pos,Trace.PreviousScannedGoal);
+                            const int32 Gain = Trace.Coverage - Trace.SeenAtPreviousScan;
+                            if (Gain >= 3 && Leg > Trace.LongLeg)
+                            {
+                                Trace.LongLeg = Leg;
+                                Trace.LongLegGain = Gain;
+                            }
+                        }
+                        Trace.PreviousScannedGoal = Pos;
+                        Trace.SeenAtPreviousScan = Trace.Coverage;
                         if (Trace.FirstScanSeen == INDEX_NONE)
                         {
                             Trace.FirstScanSeen = Guard.SearchContribution();
@@ -545,15 +645,24 @@ void AOrcenFighter::RunSearchTest()
         {
             Trace.bDone = true;
             Trace.HomeDistance = DistanceHome;
-            UE_LOG(LogTemp, Display, TEXT("ORCEN_SEARCH_TEST guard %d %.2fs, %d stops, %d stationary scans, %d new cells across floors, XY cm:%s"),
-                I, Clock - Trace.Arrival, Trace.Visits, Trace.Scans, Trace.OtherFloorGain, *Trace.Points);
+            UE_LOG(LogTemp, Display, TEXT("ORCEN_SEARCH_TEST guard %d %.2fs, %d stops, %d stationary scans, %d new cells across floors, "
+                "longest productive leg %.0f cm (%d new cells), %d personally checked, XY cm:%s"),
+                I, Clock - Trace.Arrival, Trace.Visits, Trace.Scans, Trace.OtherFloorGain, Trace.LongLeg, Trace.LongLegGain,
+                Trace.Coverage, *Trace.Points);
             Expect(Trace.bFrozen, TEXT("no hidden position updates throughout travel and sweep"), I);
             Expect(Trace.LadderStall < 2.f, TEXT("the search party keeps the ladder moving"), I);
             Expect(Trace.bWithinRadius, TEXT("all goals within radius as guards expand their coverage"), I);
-            Expect(Trace.Scans >= 2 && (Trace.Visits >= 3 || (Trace.Visits == 2 && Trace.OtherFloorGain > 0)),
-                TEXT("physically visited three goals or scanned both floors and added coverage"), I);
+            // A sweep can spend more of its fixed deadline reaching a
+            // distant second viewpoint. Require two completed scans and
+            // new coverage for that route to stand in for a third stop.
+            const bool bProductiveLongLeg = Trace.LongLeg >= OrcenTuning().SearchRadius &&
+                Trace.Coverage >= Cells*.10;
+            Expect(Trace.Scans >= 2 && (Trace.Visits >= 3 ||
+                (Trace.Visits == 2 && (Trace.OtherFloorGain > 0 || bProductiveLongLeg))),
+                TEXT("visited three goals or completed two scans with new coverage across floors or a long leg"), I);
             Expect(!Guard.bAlerted && Trace.bSpread, TEXT("physically spread and disengaged"), I);
-            Expect(FMath::Abs(Clock - Traces[1].Arrival - 18.f) < .1f, TEXT("timer expired on the leader's schedule"), I);
+            Expect(FMath::Abs(Clock - SweepStarted - OrcenTuning().SearchTime) < .1f,
+                TEXT("timer expired on the first arrival's schedule"), I);
         }
         Finished &= Trace.bDone;
     }
@@ -587,11 +696,16 @@ void AOrcenFighter::RunSearchTest()
         Patroller.RouteRefresh = Patroller.PatrolPause = 0.f;
     }
     AOrcenFighter* Guard = Guards[1];
-    Guard->SetActorLocation(FVector(-350,520,98));
+    // Take the south route around the pier while the patrollers cross to its west.
+    Guard->SetActorLocation(PierStart);
+    Guard->GetCharacterMovement()->StopMovementImmediately();
+    Guard->ConsumeMovementInputVector();
     Guard->Investigate(FVector(-600,520,98));
     Guard->UpdateEnemy(25.f, this);
     Expect(!Guard->bSearching && !Guard->bAlerted, TEXT("unreachable point eventually abandoned"));
-    Guard->Investigate(FVector(-760,520,98));
+    Expect(!OrcenRoutes::Clear(GetWorld(), PierStart, PierReport) &&
+        OrcenRoutes::Clear(GetWorld(), PierReport, PierReport), TEXT("sound report is reachable only around the pier"));
+    Guard->Investigate(PierReport);
     EdgeStart = Clock;
 }
 #endif

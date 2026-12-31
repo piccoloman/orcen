@@ -1,11 +1,13 @@
 #include "OrcenGameMode.h"
 
 #if !UE_BUILD_SHIPPING
+#include "OrcenArena.h"
 #include "OrcenFighter.h"
 #include "OrcenRecorder.h"
 #include "OrcenVideo.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -31,20 +33,49 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         else UE_LOG(LogTemp,Display,TEXT("ORCEN_MENU_TEST ok %s"),Step);
     };
     Expect(PC && HUD && Hero,TEXT("HUD and fighter ready"));
+    int32 NextId = 1;
     if (PC && Hero)
     {
         // This suite uses the published roster, including custom entries.
         TSet<int32> Ids;
         TSet<FString> Labels;
+        int32 Guards = 0, Bystanders = 0;
+        bool bBystanderNames = true;
         for (TActorIterator<AOrcenFighter> It(Game->GetWorld()); It; ++It)
         {
-            if (!It->Kind) continue;
+            if (!It->IsGuard() && !It->IsBystander()) continue;
+            Guards += It->IsGuard();
+            Bystanders += It->IsBystander();
             Ids.Add(It->GuardId);
-            if (const auto* Label = Game->GuardNames().Find(It->GuardId)) Labels.Add(*Label);
+            if (const auto* Label = Game->GuardNames().Find(It->GuardId))
+            {
+                Labels.Add(*Label);
+                if (It->IsBystander()) bBystanderNames &= Label->StartsWith(AOrcenGameMode::KindName(It->RosterKind()));
+            }
         }
-        Expect(Game->InitialCount() > 0 && Game->InitialCount()==Ids.Num() && !Ids.Contains(0) &&
-            Labels.Num()==Ids.Num() && Game->GuardNames().Num()==Ids.Num(),
-            TEXT("configured enemies spawned with unique positive IDs and display names"));
+        while (Ids.Contains(NextId)) ++NextId;
+        Expect(Game->InitialCount()==Guards && Guards+Bystanders==Ids.Num() && !Ids.Contains(0) &&
+            Labels.Num()==Ids.Num() && Game->GuardNames().Num()==Ids.Num() && bBystanderNames,
+            TEXT("configured actors have unique IDs and role names and only guards count toward the objective"));
+        for (const auto& Entry : Game->DefaultBystanderRoster())
+        {
+            const double FloorZ=Entry.Start.Z-OrcenGallery::GalleryStandOffset;
+            bool bAtPost = false;
+            for (TActorIterator<AOrcenFighter> It(Game->GetWorld()); It; ++It)
+            {
+                if (It->RosterKind()!=Entry.Kind) continue;
+                const FVector Position=It->GetActorLocation();
+                if (FVector::DistSquared2D(Position,Entry.Start)>1.) continue;
+                FHitResult Floor;
+                bAtPost = It->GetCharacterMovement()->IsMovingOnGround() &&
+                    FMath::IsNearlyEqual(Position.Z,Entry.Start.Z,3.) &&
+                    Game->GetWorld()->LineTraceSingleByChannel(Floor,Position,Position-FVector(0,0,105.),ECC_Camera) &&
+                    FMath::IsNearlyEqual(Floor.ImpactPoint.Z,FloorZ,1.);
+                if (bAtPost) break;
+            }
+            Expect(bAtPost,*FString::Printf(TEXT("default %s spawned at its assigned ground or gallery post"),
+                AOrcenGameMode::KindName(Entry.Kind)));
+        }
         const FVector Gate(-1800.,0.,103.);
         const AActor* Start = Game->ChoosePlayerStart(PC);
         Expect(Start && Start->GetActorLocation().Equals(Gate,.01) && FVector::Dist2D(Gate,Hero->GetActorLocation()) < .01,
@@ -96,7 +127,7 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         auto* Second = Spawn(5);
         auto* Extra = Spawn(1,1000000000);
         const auto& Names = Game->GuardNames();
-        Expect(First && Second && Extra && First->GuardId==Game->InitialCount()+1 &&
+        Expect(First && Second && Extra && First->GuardId==NextId &&
             Second->GuardId==First->GuardId+1 && Extra->GuardId==1000000000 &&
             Names.FindRef(Second->GuardId).StartsWith(TEXT("PRIEST ")) &&
             Names.FindRef(Second->GuardId)!=Names.FindRef(First->GuardId),
@@ -151,6 +182,7 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
             DefaultVerticalLook(),TEXT("old camera presets preserve default Y settings"));
         Expect(V.RollStaminaCost == 25.f && Hero->RollCost() == 25.f,
             TEXT("old presets preserve the default stamina cost per roll"));
+        Expect(V.ExhaustedSlowdownPercent == 15.f, TEXT("old presets preserve the default exhaustion slowdown"));
         Expect(V.InvulnStart == .05f && V.InvulnEnd == .36f && V.RollDuration == .45f,
             TEXT("default protection lasts from 50 to 360 ms with a 90 ms fade"));
         Expect(V.ParryTurnDegrees==30.f && V.ParryCooldown==.60f && V.ParryWindow==.18f &&
@@ -186,11 +218,13 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
                 Body.Contains(TEXT("\"SearchTime\":18.0000")) &&
                 Body.Contains(TEXT("\"SearchRadius\":1000.0000")) &&
                 Body.Contains(TEXT("\"LadderHearingDistance\":600.0000")) &&
+                Body.Contains(TEXT("\"CombatTurnRate\":600.0000")) &&
                 Body.Contains(TEXT("\"ClimbHeight\":160.0000")) && Body.Contains(TEXT("\"ClimbDuration\":0.7500")) &&
                 Body.Contains(TEXT("\"airborne\":0")) &&
                 Body.Contains(TEXT("\"DetectTime\":0.5000")) && Body.Contains(TEXT("\"SearchDetectTime\":0.2500")) &&
                 Body.Contains(TEXT("\"detection_progress\":0.0000")) && Body.Contains(TEXT("\"has_identified\":0")) &&
                 Body.Contains(TEXT("\"RollStaminaCost\":25.0000")) && Body.Contains(TEXT("\"roll_cost\":25.000")) &&
+                Body.Contains(TEXT("\"ExhaustedSlowdownPercent\":15.0000")) &&
                 Body.Contains(TEXT("\"roll_affordable\":1")) && Body.Contains(TEXT("\"roll_denied\":0")) &&
                 Body.Contains(TEXT("\"InvulnEnd\":0.3600")) && Body.Contains(TEXT("\"roll_damage_fraction\":1.00000")) &&
                 Body.Contains(TEXT("\"ParryTurnDegrees\":30.0000")) && Body.Contains(TEXT("\"ParryCooldown\":0.6000")) &&
@@ -266,6 +300,9 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
             Press(EKeys::Gamepad_DPad_Right);
         }
         Press(EKeys::Gamepad_DPad_Down);
+        Press(EKeys::Gamepad_DPad_Right);
+        Expect(V.ExhaustedSlowdownPercent == 20.f,TEXT("stamina page adjusts the exhaustion slowdown"));
+        Press(EKeys::Gamepad_DPad_Down);
         Press(EKeys::Gamepad_DPad_Down);
         Press(EKeys::Gamepad_DPad_Right);
         Press(EKeys::Gamepad_DPad_Down);
@@ -326,6 +363,10 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         Press(EKeys::Gamepad_DPad_Left);
         Expect(V.LadderHearingDistance==575.f && V.HearingDistance==400.f,
             TEXT("ladder hearing adjusts separately from footsteps"));
+        Press(EKeys::Gamepad_DPad_Down);
+        Press(EKeys::Gamepad_DPad_Right);
+        Expect(V.CombatTurnRate==610.f && V.SightAngle==Defaults.SightAngle,
+            TEXT("combat turn speed changes without widening the guard's view"));
         Press(EKeys::Gamepad_RightShoulder);
         for (int32 I = 0; I < 4; ++I) Press(EKeys::Gamepad_DPad_Down);
         Press(EKeys::Gamepad_DPad_Right);
@@ -354,12 +395,14 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         Expect(!OrcenTuning().bInvincible && OrcenTuning().PlayerHealth == 100.f,TEXT("restore defaults"));
         Expect(V.bDebugOverlays && !V.bHitboxes && !V.bVisionCones,TEXT("restore default overlay settings"));
         Expect(V.RollStaminaCost == 25.f && Hero->RollCost() == 25.f,TEXT("reset restores default roll cost"));
+        Expect(V.ExhaustedSlowdownPercent == 15.f,TEXT("reset restores the default exhaustion slowdown"));
         Expect(V.InvulnEnd == .36f,TEXT("reset restores the extended roll protection window"));
         Expect(V.ParryTurnDegrees==30.f && V.ParryCooldown==.60f && V.ParryHoldDrain==30.f && Hero->ParryCost()==10.f,
             TEXT("reset restores parry turn, cooldown and cost"));
         Expect(V.ClimbHeight == 160.f && V.ClimbDuration == .75f,TEXT("reset restores climb settings"));
         Expect(V.TakedownDamage==100.f,TEXT("reset restores default takedown damage"));
         Expect(V.LadderHearingDistance==600.f,TEXT("reset restores ladder hearing"));
+        Expect(V.CombatTurnRate==600.f,TEXT("reset restores the default combat turn speed"));
         Expect(V.DetectTime == .50f && V.SearchDetectTime == .25f,TEXT("reset restores both detection times"));
         Expect(V.ApproachDistance == 75.f && V.ChaseCallInterval == 1.25f && V.ChaseReaction == .3f,
             TEXT("step-in distance, call interval and reaction pause reset"));
@@ -375,6 +418,7 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         Expect(V.bDebugOverlays,TEXT("legacy presets keep debug shortcuts available"));
         Expect(V.TakedownDamage==100.f,TEXT("older presets keep default takedown damage"));
         Expect(V.LadderHearingDistance==600.f,TEXT("older presets keep default ladder hearing"));
+        Expect(V.CombatTurnRate==600.f,TEXT("older presets keep the default combat turn speed"));
         Expect(V.PriestHealRate==Defaults.PriestHealRate && V.PriestAidRange==Defaults.PriestAidRange,
             TEXT("older presets preserve default healing and aid distance"));
         Expect(V.InvulnEnd == .28f,TEXT("legacy roll timing remains the beginning of the fade"));
@@ -393,6 +437,7 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         Expect(V.TakedownDamage==101.f,TEXT("takedown damage reloads from a preset"));
         Expect(V.LadderHearingDistance==575.f && V.HearingDistance==400.f,
             TEXT("ladder hearing reloads independently from a preset"));
+        Expect(V.CombatTurnRate==610.f,TEXT("combat turn speed reloads from a preset"));
         Expect(PriestSettings(),TEXT("priest tuning reloads from a preset"));
         Expect(ParrySettings(),TEXT("parry turn and cooldown reload from a preset"));
         Expect(V.RollStaminaCost == 30.f && Hero->RollCost() == 30.f,TEXT("reload custom roll cost"));
@@ -410,6 +455,7 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         Expect(V.MaxStamina == Defaults.MaxStamina+5 && V.SprintDrain == Defaults.SprintDrain+1 &&
             V.StaminaRecovery == Defaults.StaminaRecovery+1 && V.SprintRestartPercent == Defaults.SprintRestartPercent+5 &&
             V.Enemies[0].PursuitSpeed == Defaults.Enemies[0].PursuitSpeed+5,TEXT("stamina and pursuit settings reload"));
+        Expect(V.ExhaustedSlowdownPercent == 20.f,TEXT("custom exhaustion slowdown reloads"));
         Expect(V.SprintSpeed == Defaults.SprintSpeed+20 && V.CrouchSprintSpeed == Defaults.CrouchSprintSpeed+10 &&
             FMath::IsNearlyEqual(V.TakedownDuration,Defaults.TakedownDuration+.05f) && V.AlertRadius == Defaults.AlertRadius+50,
             TEXT("both sprint speeds, takedown duration and alarm radius persist"));

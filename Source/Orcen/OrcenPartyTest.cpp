@@ -481,14 +481,14 @@ void AOrcenFighter::RunBodyTest()
     Place(Ally,{-950,815,98},-90.);
 }
 
-// All four guards use their ordinary controllers. Two incoming patrols cross
-// call range at different times, after the first helper is already moving.
+// The responding guard starts closer to the report than the witness. Two
+// incoming patrols cross call range after the first two guards split up.
 void AOrcenFighter::RunCoordinationTest()
 {
     using namespace OrcenTrial;
     static FChecks QA{TEXT("COORDINATION")};
     static int32 Frame = 0, Id = 0, GroupSize = 0, Seen = 0;
-    static int32 LeaderId = 1;
+    static int32 FreshWitnessId = 0, FreshInspectorId = 0;
     static float Start = 0.f, Pause = -1.f;
     static float FullGroup = -1.f, Restart = -1.f;
     static FVector FreshPoint;
@@ -501,22 +501,24 @@ void AOrcenFighter::RunCoordinationTest()
     const FVector Center(0.,0.,98.);
     AOrcenFighter* G[5] = {};
     OriginalCast(GetWorld(),G);
-    auto* Lead = G[LeaderId];
-    auto* First = G[2];
+    constexpr int32 ReporterId = 1, LeadId = 2;
+    auto* Reporter = G[ReporterId];
+    auto* Lead = G[LeadId];
     if (Frame == 4)
     {
         // Keep the example compact enough to see all arrivals in one shot.
         OrcenTuning().AlertRadius = 600.f;
-        Place(Lead,{-390,0,98},0.);
-        Place(First,{-135,110,98},180.);
+        Place(Reporter,{-390,0,98},0.);
+        Place(Lead,{-135,110,98},180.);
         Place(G[3],{950,-130,98},180.,{-750,0,0});
         Place(G[4],{-780,1500,98},-90.,{0,-1430,0});
         G[4]->PatrolPause = 5.f;
         SetActorLocation(Center);
         GetCharacterMovement()->Velocity = FVector(450,0,0);
-        Lead->UpdateEnemy(.7f,this);
-        Id = Lead->SearchPartyId();
-        QA.Check(Id && First->SearchLeader() == Lead && !G[3]->SearchPartyId() && !G[4]->SearchPartyId(),
+        Reporter->UpdateEnemy(.7f,this);
+        Id = Reporter->SearchPartyId();
+        QA.Check(Id && Reporter->IsSearchLeader() && Lead->SearchLeader() == Reporter &&
+            !G[3]->SearchPartyId() && !G[4]->SearchPartyId(),
             TEXT("just one helper hears the initial call"));
         bCrouchedStance = true;
         // A helper scanning the western aisle can now see the far corner.
@@ -532,30 +534,36 @@ void AOrcenFighter::RunCoordinationTest()
         QA.Finish(GetWorld());
         return;
     }
-    if (LeaderId != 1)
+    if (FreshWitnessId)
     {
-        if (Restart < 0.f && Lead->bFanningOut)
+        if (!FreshInspectorId)
         {
+            auto* Inspector = G[FreshWitnessId]->SearchLeader();
+            if (!Inspector || !Inspector->bFanningOut) return;
+            for (int32 I = 1; I <= 4; ++I)
+                if (G[I] == Inspector) FreshInspectorId = I;
+            if (!FreshInspectorId) return;
             Restart = Time;
             UE_LOG(LogTemp,Display,TEXT("Formation reinspection %.2fs near %s"),Time,*FreshPoint.ToString());
-            QA.Check(Lead->bInspecting && FVector::Dist2D(Lead->GetActorLocation(),FreshPoint) <= 30.1 &&
-                Lead->SearchSecondsLeft() > 17.9,TEXT("the new witness reaches the sighting for a full inspection and budget"));
+            QA.Check(Inspector->bInspecting && FVector::Dist2D(Inspector->GetActorLocation(),FreshPoint) <= 30.1 &&
+                Inspector->SearchSecondsLeft() > 17.9,TEXT("the first arrival starts a full inspection and search at the new report"));
         }
-        if (Lead->bFanningOut)
+        auto* Inspector = G[FreshInspectorId];
+        if (Inspector->bFanningOut)
         {
-            Seen = Lead->SearchCoverageCount();
-            bFreshHeading |= Lead->SearchLeg == 0 && !Lead->bInspecting && Lead->InitialSearchHeading().Y > .99 &&
-                (Lead->SearchDestination()-FreshPoint).GetSafeNormal2D().Y > .65;
+            Seen = Inspector->SearchCoverageCount();
+            bFreshHeading |= Inspector->SearchLeg == 0 && !Inspector->bInspecting && Inspector->InitialSearchHeading().Y > .99 &&
+                (Inspector->SearchDestination()-FreshPoint).GetSafeNormal2D().Y > .65;
             for (int32 I = 1; I <= 4; ++I)
-                bSharedAgain &= G[I]->SearchLeader() == Lead && G[I]->SearchPartyId() == Id &&
+                bSharedAgain &= G[I]->SearchLeader() == Inspector && G[I]->SearchPartyId() == Id &&
                     G[I]->LastSeenLocation().Equals(FreshPoint,.1) && G[I]->SearchCoverageCount() == Seen &&
-                    FMath::Abs(G[I]->SearchSecondsLeft()-Lead->SearchSecondsLeft()) < .1f;
+                    FMath::Abs(G[I]->SearchSecondsLeft()-Inspector->SearchSecondsLeft()) < .1f;
         }
-        else if (Restart > 0.f)
+        else
         {
             QA.Check(bFreshHeading,TEXT("first renewed leg follows the new travel direction"));
             QA.Check(bSharedAgain && Seen > 45,TEXT("all four guards rebuilt and shared fresh coverage"));
-            QA.Check(FMath::Abs(Time-Restart-OrcenTuning().SearchTime) < .1f && !G[1]->SearchPartyId() && !First->SearchPartyId() &&
+            QA.Check(FMath::Abs(Time-Restart-OrcenTuning().SearchTime) < .1f && !Reporter->SearchPartyId() && !Lead->SearchPartyId() &&
                 !G[3]->SearchPartyId() && !G[4]->SearchPartyId(),TEXT("new deadline expires once for the whole group"));
             QA.Finish(GetWorld());
         }
@@ -569,9 +577,9 @@ void AOrcenFighter::RunCoordinationTest()
         return;
     }
     int32 Members = 1;
-    for (int32 I = 2; I <= 4; ++I)
+    for (int32 I = 1; I <= 4; ++I)
     {
-        if (G[I]->SearchPartyId() != Id || !G[I]->bFanningOut) continue;
+        if (I == LeadId || G[I]->SearchPartyId() != Id || !G[I]->bFanningOut) continue;
         ++Members;
         bConsistent &= G[I]->SearchLeader() == Lead && G[I]->SearchCoverageCount() == Lead->SearchCoverageCount() &&
             FMath::Abs(G[I]->SearchSecondsLeft()-Lead->SearchSecondsLeft()) < .1f;
@@ -595,16 +603,21 @@ void AOrcenFighter::RunCoordinationTest()
         if (Members == 2)
         {
             Start = Time;
-            InitialGoal = First->SearchDestination();
-            QA.Check(First->InitialSearchHeading().X < -.99 && (InitialGoal-Center).GetSafeNormal2D().X < -.86,
+            QA.Check(Lead->IsSearchLeader() && Reporter->SearchLeader() == Lead && Lead->bInspecting &&
+                Lead->SearchPartyId() == Id && FVector::Dist2D(AtPause[LeadId],Center) <= 30.1 &&
+                FVector::Dist2D(AtPause[ReporterId],Center) > 30.1,
+                TEXT("the first responding guard takes over and inspects the original report"));
+            InitialGoal = Reporter->SearchDestination();
+            QA.Check(Reporter->InitialSearchHeading().X < -.99 && (InitialGoal-Center).GetSafeNormal2D().X < -.86,
                 TEXT("single helper takes the opposite route"));
         }
         if (Members == 3)
         {
-            RevisedGoal = First->SearchDestination();
-            RevisedHeading = First->InitialSearchHeading();
+            RevisedGoal = Reporter->SearchDestination();
+            RevisedHeading = Reporter->InitialSearchHeading();
             const FVector Other = G[3]->InitialSearchHeading();
-            QA.Check(AtPause[2].X < -260. && AtPause[1].X > 20.,TEXT("both guards already moving apart before late arrival"));
+            QA.Check(AtPause[ReporterId].X < -260. && AtPause[LeadId].X > 20.,
+                TEXT("both guards already moving apart before late arrival"));
             QA.Check(FMath::Abs(RevisedHeading.X+.5)<.01 && FMath::Abs(Other.X+.5)<.01 && RevisedHeading.Y*Other.Y < -.7,
                 TEXT("two helpers split to plus and minus 120 degrees"));
             QA.Check(FVector::Dist2D(InitialGoal,RevisedGoal) > 150. &&
@@ -616,11 +629,12 @@ void AOrcenFighter::RunCoordinationTest()
         }
         if (Members == 4)
         {
-            QA.Check(bTurned,TEXT("original helper physically entered its revised sector"));
+            QA.Check(bTurned,TEXT("original witness physically entered its revised sector"));
             int32 Mask = 0;
             bool bDirected = true;
-            for (int32 I = 2; I <= 4; ++I)
+            for (int32 I = 1; I <= 4; ++I)
             {
+                if (I == LeadId) continue;
                 const FVector H = G[I]->InitialSearchHeading();
                 Mask |= H.Y > .99 ? 1 : H.Y < -.99 ? 2 : H.X < -.99 ? 4 : 0;
                 bDirected &= FVector::DotProduct((G[I]->SearchDestination()-Center).GetSafeNormal2D(),H) > .86;
@@ -632,8 +646,9 @@ void AOrcenFighter::RunCoordinationTest()
     if (Pause > 0.f)
     {
         bool bAny = false, bAll = true;
-        for (int32 I = 2; I <= GroupSize; ++I)
+        for (int32 I = 1; I <= GroupSize; ++I)
         {
+            if (I == LeadId) continue;
             bAny |= G[I]->bCoordinating;
             bAll &= G[I]->bCoordinating;
             if (G[I]->bCoordinating)
@@ -646,7 +661,7 @@ void AOrcenFighter::RunCoordinationTest()
             QA.Check(bStationary && Time-Pause > .32f && Time-Pause < .50f,
                 TEXT("helpers pause together for about 0.4 seconds"));
             if (GroupSize == 3)
-                QA.Check(FVector::Dist2D(Lead->GetActorLocation(),AtPause[1]) > 45.,
+                QA.Check(FVector::Dist2D(Lead->GetActorLocation(),AtPause[LeadId]) > 45.,
                     TEXT("leader continues walking while helpers pause"));
             if (GroupSize == 4) FullGroup = Time;
             Pause = -1.f;
@@ -654,16 +669,17 @@ void AOrcenFighter::RunCoordinationTest()
     }
     if (GroupSize == 3 && Pause < 0.f)
     {
-        const FVector Now = First->GetActorLocation();
-        bMoved |= FVector::DotProduct(Now-AtPause[2],(RevisedGoal-AtPause[2]).GetSafeNormal2D()) > 140.;
+        const FVector Now = Reporter->GetActorLocation();
+        bMoved |= FVector::DotProduct(Now-AtPause[ReporterId],(RevisedGoal-AtPause[ReporterId]).GetSafeNormal2D()) > 140.;
         bTurned |= bMoved && FVector::DotProduct((Now-Center).GetSafeNormal2D(),RevisedHeading) > .86;
     }
     if (FullGroup < 0.f || Time - FullGroup < 1.f) return;
     // Find an unobstructed sighting for a helper who is out of earshot of
     // the lead. Use the actual formation so frame-rate variation is harmless.
     const FVector Hideout = GetActorLocation();
-    for (int32 I = 2; I <= 4; ++I)
+    for (int32 I = 1; I <= 4; ++I)
     {
+        if (I == LeadId) continue;
         auto* Witness = G[I];
         if (Witness->GetDistanceTo(Lead) <= OrcenTuning().AlertRadius) continue;
         for (const FVector& Spot : {FVector(-340,0,98),FVector(340,0,98),FVector(0,-430,98),FVector(0,430,98)})
@@ -695,7 +711,7 @@ void AOrcenFighter::RunCoordinationTest()
                     const FVector Cell = Center + FVector(X*100.,Y*100.,0.);
                     if (Lead->SearchCellSeen(Cell)) Checked.Add(Cell);
                 }
-            // This helper has only heard reports. Give it a full first look.
+            // Give the separated helper enough time for a fresh sighting.
             Witness->UpdateEnemy(OrcenTuning().SearchDetectTime * 2.f,this);
             QA.Check(Witness->bHasContact && Witness->IsSearchLeader() && Witness->SearchPartyId() != Id,
                 TEXT("the distant helper starts a separate pursuit on seeing the moving target"));
@@ -710,7 +726,7 @@ void AOrcenFighter::RunCoordinationTest()
             OrcenTuning().AlertRadius = 3500.f;
             Witness->CallNearby();
             Id = Witness->SearchPartyId();
-            LeaderId = I;
+            FreshWitnessId = I;
             for (int32 J = 1; J <= 4; ++J)
                 QA.Check(G[J]->SearchLeader() == Witness && G[J]->SearchPartyId() == Id &&
                     G[J]->bAlerted && !G[J]->bSearching && !G[J]->bCoordinating && !G[J]->bScanning &&

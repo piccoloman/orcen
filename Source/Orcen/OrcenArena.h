@@ -1,8 +1,19 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "OrcenStairs.h"
+#include "Engine/EngineTypes.h"
 
 class UWorld;
+
+namespace OrcenCover
+{
+    constexpr ECollisionChannel LowRoof = ECC_GameTraceChannel1;
+    constexpr double CrouchedClearance = 145.;
+    constexpr double CrouchedEyeOffset = 20.;
+    // Cover a moving crouch while leaving the standing silhouette exposed.
+    constexpr double ObstacleHeight = 146.;
+}
 
 // A pair of opposite flights wind around the two long sides. In stair
 // coordinates the foot is always west of the top. Rotate by 180 degrees
@@ -11,7 +22,7 @@ namespace OrcenGallery
 {
     constexpr double DeckZ = 420., DeckDepth = 30.;
     constexpr double InnerX = 1980., InnerY = 1430., OuterX = 2400., OuterY = 2100.;
-    constexpr double RailHeight = 115., RailWidth = 24.;
+    constexpr double RailHeight = OrcenCover::ObstacleHeight, RailWidth = 24.;
     constexpr double LadderY = -190., LadderHalf = 70., LadderFace = -1960., RungSpacing = 30.;
     constexpr double GalleryStandOffset = 98.15; // Capsule half-height plus walking hover.
     constexpr double LadderFootX = LadderFace+64., RungX = LadderFace+43., LadderTopX = -InnerX-65.;
@@ -31,9 +42,18 @@ namespace OrcenGallery
     constexpr float LadderSeconds = LadderDuration(DeckZ);
     constexpr double StairStart = -660., StairEnd = 180., StairY = 1560., StairHalf = 115.;
     constexpr double Tread = 40., Riser = 20., StairBack = 1700.;
+    constexpr double StairRailHeight = RailHeight+Riser;
     constexpr double StairLanding = 100.;
-    inline FVector StairFoot(double Side) { return {(StairStart-StairLanding)*Side, StairY*Side, 98.}; }
-    inline FVector StairTop(double Side) { return {(StairEnd+StairLanding)*Side, StairY*Side, DeckZ+98.}; }
+    inline FVector StairFoot(int32 Side)
+    {
+        if (const auto* Flight = OrcenStairs::Find(Side)) return Flight->Foot;
+        return {(StairStart-StairLanding)*Side, StairY*Side, 98.};
+    }
+    inline FVector StairTop(int32 Side)
+    {
+        if (const auto* Flight = OrcenStairs::Find(Side)) return Flight->Top;
+        return {(StairEnd+StairLanding)*Side, StairY*Side, DeckZ+98.};
+    }
 
     constexpr int32 ViaLadder = 2;
     struct FCrossing
@@ -43,10 +63,17 @@ namespace OrcenGallery
         bool IsLadder() const { return Id == ViaLadder; }
         double Seconds(double Speed) const;
     };
-    inline const FCrossing Crossings[] = {
-        {-1, StairFoot(-1), StairTop(-1)}, {1, StairFoot(1), StairTop(1)},
-        {ViaLadder, LadderFoot(), LadderTop()}
-    };
+    inline const TArray<FCrossing>& Crossings()
+    {
+        static const TArray<FCrossing> All = []()
+        {
+            TArray<FCrossing> Result = {{-1, StairFoot(-1), StairTop(-1)}, {1, StairFoot(1), StairTop(1)},
+                {ViaLadder, LadderFoot(), LadderTop()}};
+            for (const auto& F : OrcenStairs::Flights()) Result.Add({F.Id,F.Foot,F.Top});
+            return Result;
+        }();
+        return All;
+    }
 
     constexpr float LadderApproachRadius = 250.f, LadderApproachSpeed = 240.f;
     constexpr float StairApproachRadius = 255.f, StairApproachSpeed = 300.f;
@@ -59,11 +86,13 @@ namespace OrcenGallery
     {
         const int32 Side = Point.Y < 0. ? -1 : 1;
         const double X = Point.X * Side;
+        if (const auto* F = OrcenStairs::At(Point)) return F->Id;
         return X >= StairStart && X < StairEnd && FMath::Abs(FMath::Abs(Point.Y) - StairY) <= StairHalf ? Side : 0;
     }
     inline double StairHeight(FVector Point)
     {
         const int32 Side = StairSide(Point);
+        if (const auto* F = OrcenStairs::Find(Side)) return F->Height(Point);
         return Side ? (1+FMath::FloorToInt((Point.X*Side-StairStart) / Tread))*Riser : 0.;
     }
     inline bool Contains(FVector Point)
