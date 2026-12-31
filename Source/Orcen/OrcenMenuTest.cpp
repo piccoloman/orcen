@@ -169,6 +169,19 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
         Expect(UGameplayStatics::IsGamePaused(Game) && HUD->IsMenuOpen(),TEXT("F2 opens tuning and pauses simulation"));
         const FOrcenTuning Defaults;
+        struct FVisionRow { float FOrcenTuning::*Value; float Step; };
+        const FVisionRow VisionRows[] = {
+            {&FOrcenTuning::SightDistance,50.f}, {&FOrcenTuning::SightAngle,5.f}, {&FOrcenTuning::SightRate,.05f},
+            {&FOrcenTuning::LongSightDistance,50.f}, {&FOrcenTuning::LongSightAngle,5.f}, {&FOrcenTuning::LongSightRate,.05f},
+            {&FOrcenTuning::PeripheralSightDistance,25.f}, {&FOrcenTuning::PeripheralSightAngle,5.f}, {&FOrcenTuning::PeripheralSightRate,.05f},
+            {&FOrcenTuning::CloseSightDistance,25.f}, {&FOrcenTuning::CloseSightAngle,5.f}, {&FOrcenTuning::CloseSightRate,.05f}
+        };
+        auto VisionMatches = [&](const FOrcenTuning& Expected, bool bAdjusted)
+        {
+            for (const auto& Row : VisionRows)
+                if (!FMath::IsNearlyEqual(V.*Row.Value,Expected.*Row.Value+(bAdjusted ? Row.Step : 0.f),1.e-5f)) return false;
+            return true;
+        };
         auto DefaultVerticalLook = [&]()
         {
             return !V.bInvertMouseY && !V.bInvertGamepadY && V.VerticalSensitivity == Defaults.VerticalSensitivity &&
@@ -221,6 +234,10 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
                 Body.Contains(TEXT("\"CombatTurnRate\":600.0000")) &&
                 Body.Contains(TEXT("\"ClimbHeight\":160.0000")) && Body.Contains(TEXT("\"ClimbDuration\":0.7500")) &&
                 Body.Contains(TEXT("\"airborne\":0")) &&
+                Body.Contains(TEXT("\"SightDistance\":1450.0000,\"SightAngle\":135.0000,\"SightRate\":1.0000")) &&
+                Body.Contains(TEXT("\"LongSightDistance\":2400.0000,\"LongSightAngle\":30.0000,\"LongSightRate\":0.6000")) &&
+                Body.Contains(TEXT("\"PeripheralSightDistance\":500.0000,\"PeripheralSightAngle\":160.0000,\"PeripheralSightRate\":0.7500")) &&
+                Body.Contains(TEXT("\"CloseSightDistance\":150.0000,\"CloseSightAngle\":180.0000,\"CloseSightRate\":1.0000")) &&
                 Body.Contains(TEXT("\"DetectTime\":0.5000")) && Body.Contains(TEXT("\"SearchDetectTime\":0.2500")) &&
                 Body.Contains(TEXT("\"detection_progress\":0.0000")) && Body.Contains(TEXT("\"has_identified\":0")) &&
                 Body.Contains(TEXT("\"RollStaminaCost\":25.0000")) && Body.Contains(TEXT("\"roll_cost\":25.000")) &&
@@ -334,7 +351,7 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         Press(EKeys::Gamepad_DPad_Right);
         Press(EKeys::Gamepad_DPad_Down);
         Press(EKeys::Gamepad_DPad_Right);
-        for (int32 I = 0; I < 3; ++I) Press(EKeys::Gamepad_DPad_Down);
+        Press(EKeys::Gamepad_DPad_Down);
         Press(EKeys::Gamepad_DPad_Right);
         Press(EKeys::Gamepad_DPad_Down);
         Press(EKeys::Gamepad_DPad_Left);
@@ -385,6 +402,14 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
                 V.PriestAidRange==Defaults.PriestAidRange+25;
         };
         Expect(PriestSettings(),TEXT("priest health, movement and healing respond to controller input"));
+        Press(EKeys::Gamepad_RightShoulder);
+        for (int32 I = 0; I < UE_ARRAY_COUNT(VisionRows); ++I)
+        {
+            if (I) Press(EKeys::Gamepad_DPad_Down);
+            Press(EKeys::Gamepad_DPad_Right);
+        }
+        Expect(VisionMatches(Defaults,true),TEXT("all four cones adjust range, angle and detection multiplier independently"));
+        Press(EKeys::Gamepad_LeftShoulder);
         Press(EKeys::Gamepad_FaceButton_Left);
         Press(EKeys::Gamepad_LeftShoulder);
         Press(EKeys::Gamepad_LeftShoulder);
@@ -404,6 +429,7 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         Expect(V.LadderHearingDistance==600.f,TEXT("reset restores ladder hearing"));
         Expect(V.CombatTurnRate==600.f,TEXT("reset restores the default combat turn speed"));
         Expect(V.DetectTime == .50f && V.SearchDetectTime == .25f,TEXT("reset restores both detection times"));
+        Expect(VisionMatches(Defaults,false),TEXT("reset restores all four vision cones"));
         Expect(V.ApproachDistance == 75.f && V.ChaseCallInterval == 1.25f && V.ChaseReaction == .3f,
             TEXT("step-in distance, call interval and reaction pause reset"));
         Expect(OrcenTuning().SearchTime == 18.f && OrcenTuning().SearchRadius == 1000.f,TEXT("reset guard search duration and radius"));
@@ -412,7 +438,10 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         FFileHelper::LoadFileToString(Saved,*TestFile);
         Expect(Saved.Contains(TEXT("Search_radius___cm=1050")),TEXT("solo radius retains the legacy preset key"));
         Expect(Saved.Contains(TEXT("Invulnerable_until___s=")),TEXT("roll fade uses existing invulnerability preset key"));
-        FFileHelper::SaveStringToFile(TEXT("Search_radius___cm=800\nInvulnerable_until___s=0.28\nTime_to_spot___s=0.60\n"),*TestFile);
+        Expect(Saved.Contains(TEXT("Sight_range___cm=1500")) && Saved.Contains(TEXT("Sight_cone___deg=140")),
+            TEXT("standard cone tuning saves with its original preset keys"));
+        FFileHelper::SaveStringToFile(TEXT("Search_radius___cm=800\nInvulnerable_until___s=0.28\nTime_to_spot___s=0.60\n")
+            TEXT("Sight_range___cm=1300\nSight_cone___deg=125\n"),*TestFile);
         Press(EKeys::Gamepad_FaceButton_Top);
         Expect(V.SearchRadius == 800.f,TEXT("older search presets retain the saved distance as the solo radius"));
         Expect(V.bDebugOverlays,TEXT("legacy presets keep debug shortcuts available"));
@@ -424,10 +453,17 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
         Expect(V.InvulnEnd == .28f,TEXT("legacy roll timing remains the beginning of the fade"));
         Expect(V.DetectTime == .60f && V.SearchDetectTime == .25f,
             TEXT("older presets retain their patrol detection time"));
-        FFileHelper::SaveStringToFile(TEXT("Time_to_spot___s=0\nSearch_detection___s=1.0\n"),*TestFile);
+        FOrcenTuning LegacyVision = Defaults;
+        LegacyVision.SightDistance = 1300.f;
+        LegacyVision.SightAngle = 125.f;
+        Expect(VisionMatches(LegacyVision,false),TEXT("old sight keys load into the standard cone and keep new vision defaults"));
+        FFileHelper::SaveStringToFile(TEXT("Time_to_spot___s=0\nSearch_detection___s=1.0\nStandard_detection___x=0\n")
+            TEXT("Long_detection___x=-1\nPeripheral_detection___x=99\nClose_detection___x=0\n"),*TestFile);
         Press(EKeys::Gamepad_FaceButton_Top);
         Expect(V.DetectTime == .10f && V.SearchDetectTime == .05f,
             TEXT("loaded timings cannot bypass detection or slow searches below patrol speed"));
+        Expect(V.SightRate == .05f && V.LongSightRate == .05f && V.PeripheralSightRate == 4.f && V.CloseSightRate == .05f,
+            TEXT("preset vision rates are clamped to positive bounded multipliers"));
         FFileHelper::SaveStringToFile(Saved,*TestFile);
         Press(EKeys::Gamepad_FaceButton_Top);
         Expect(Files(TEXT("*.jsonl")).Num() == Existing.Num()+3,TEXT("Y in menu loads without recording"));
@@ -452,6 +488,7 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
             TEXT("guard search duration and radius reload"));
         Expect(FMath::IsNearlyEqual(V.DetectTime,.55f,1.e-6f) && FMath::IsNearlyEqual(V.SearchDetectTime,.20f,1.e-6f),
             TEXT("patrol and search detection times reload independently"));
+        Expect(VisionMatches(Defaults,true),TEXT("all four vision cones reload from a saved preset"));
         Expect(V.MaxStamina == Defaults.MaxStamina+5 && V.SprintDrain == Defaults.SprintDrain+1 &&
             V.StaminaRecovery == Defaults.StaminaRecovery+1 && V.SprintRestartPercent == Defaults.SprintRestartPercent+5 &&
             V.Enemies[0].PursuitSpeed == Defaults.Enemies[0].PursuitSpeed+5,TEXT("stamina and pursuit settings reload"));

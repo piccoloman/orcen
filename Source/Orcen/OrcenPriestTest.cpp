@@ -4,6 +4,7 @@
 #include "OrcenArena.h"
 #include "OrcenSearchCoverage.h"
 #include "OrcenRecorder.h"
+#include "OrcenVision.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -90,6 +91,130 @@ void AOrcenFighter::RunPriestTest()
             Place(G[I],{1800.,I*120.,98.15});
             G[I]->Home=G[I]->PatrolEnd={100.,1050.,98.15};
         }
+        // Hold the protector still so a glimpse may change where the priest
+        // looks without changing the route they are escorting.
+        const FVector EscortPost(-1100.,0.,98.15), SearchPost(-920.,0.,98.15);
+        enum class EHandoff { Nearby, Distant, OwnClue };
+        struct FPeek { float Range, Yaw, Rate; const TCHAR* Name; EHandoff Handoff; };
+        const FPeek Peeks[] = {
+            {350.f,75.f,T.PeripheralSightRate,TEXT("peripheral"),EHandoff::Nearby},
+            {1750.f,10.f,T.LongSightRate,TEXT("long"),EHandoff::Nearby},
+            {350.f,75.f,T.PeripheralSightRate,TEXT("distant protector"),EHandoff::Distant},
+            {350.f,75.f,T.PeripheralSightRate,TEXT("protector with own clue"),EHandoff::OwnClue}
+        };
+        for (const FPeek& Peek : Peeks)
+        {
+            Place(Sentry,SearchPost);
+            Place(Acolyte,SearchPost+FVector(160.,0.,0.));
+            Place(Healer,EscortPost);
+            SetActorLocation(SearchPost);
+            Sentry->Alert(this);
+            SetActorLocation(Hidden);
+            Sentry->bHasContact=false;
+            Sentry->BeginSweep();
+            Healer->UpdateEnemy(T.ChaseReaction+.01f,this);
+            Acolyte->UpdateEnemy(T.ChaseReaction+.01f,this);
+            Sentry->UpdateEnemy(InspectionDuration+.02f,this);
+            Sentry->ConsumeMovementInputVector();
+            Acolyte->ConsumeMovementInputVector();
+            const int32 Search = Sentry->SearchPartyId();
+            const float Deadline = Sentry->SearchSecondsLeft();
+            if (!Search || Healer->EscortSearchLeader()!=Sentry || Acolyte->SearchLeader()!=Sentry || Sentry->bInspecting)
+                return Finish(false,TEXT("expected an established escort search before testing glimpses"));
+            const FVector PriorReport = Healer->LastSeenLocation();
+            const FVector PriorGuardReport = Sentry->LastSeenLocation();
+            const FVector PriorGoal = Healer->PriestGoal();
+            if (Peek.Handoff==EHandoff::OwnClue)
+            {
+                SetActorLocation(SearchPost+FVector(250.,-160.,0.));
+                Sentry->ObserveGlimpse(.08f,this);
+                Sentry->ObserveGlimpse(.10f,nullptr);
+                if (!Sentry->IsCheckingGlimpse())
+                    return Finish(false,TEXT("expected the protector's own unconfirmed clue before priest handoff"));
+            }
+            const FVector OwnClue = Sentry->Glimpse.Goal;
+            const float OwnClueTime = Sentry->Glimpse.Remaining;
+            TGuardValue<float> ShoutRange(T.AlertRadius,Peek.Handoff==EHandoff::Distant ? 140.f : T.AlertRadius);
+            Healer->bRecognizedPlayer = true;
+            const FVector Bearing = FRotator(0.,Peek.Yaw,0.).Vector();
+            const FVector Seen = EscortPost+Bearing*Peek.Range;
+            const auto Cone = OrcenVision::Evaluate(FVector::ForwardVector,Seen-EscortPost,T);
+            SetActorLocation(Seen);
+            Healer->SetActorRotation(FRotator::ZeroRotator);
+            bool bHeadOnly = false;
+            if (Cone.bFocused || !FMath::IsNearlyEqual(Cone.Rate,Peek.Rate) ||
+                !Healer->HasSight(this,false,&bHeadOnly) || bHeadOnly)
+                return Finish(false,TEXT("expected a clear sight line in only the selected outer cone"));
+            auto StillPrivate = [&]()
+            {
+                return Healer->bRecognizedPlayer && !Healer->bHasContact && !Healer->SeekingGuards() &&
+                    Healer->EscortSearchLeader()==Sentry && Sentry->SearchPartyId()==Search &&
+                    Sentry->SearchSecondsLeft()==Deadline && !Sentry->IsListening() && !Sentry->bHasContact &&
+                    !Sentry->bRecognizedPlayer && Sentry->LastSeenLocation().Equals(PriorGuardReport,.1) &&
+                    Acolyte->SearchPartyId()==Search && !Acolyte->IsListening() && !Acolyte->IsCheckingGlimpse() &&
+                    !Acolyte->bHasContact && !Acolyte->bRecognizedPlayer &&
+                    Healer->LastSeenLocation().Equals(PriorReport,.1) && Healer->PriestGoal().Equals(PriorGoal,.1) &&
+                    Healer->GetPendingMovementInputVector().IsNearlyZero();
+            };
+            constexpr float FirstSample = .08f;
+            Healer->UpdateEnemy(FirstSample,this);
+            if (!StillPrivate() || Sentry->Glimpse.Remaining!=OwnClueTime ||
+                Healer->DetectionProgress() <= 0.f || Healer->DetectionProgress() >= 1.f ||
+                Healer->GetActorForwardVector().Dot(Bearing) <= Bearing.X+.005)
+                return Finish(false,TEXT("an outer-cone glimpse of the known player should only turn the priest"));
+            SetActorLocation(Hidden);
+            Healer->SetActorRotation(FRotator::ZeroRotator);
+            Healer->UpdateEnemy(.10f,this);
+            if (!StillPrivate() || Healer->DetectionProgress()!=0.f ||
+                Healer->GetActorForwardVector().Dot(Bearing) <= Bearing.X+.005)
+                return Finish(false,TEXT("a lost glimpse resets confirmation but briefly holds the priest's gaze"));
+            if (Peek.Handoff==EHandoff::Distant)
+            {
+                if (Sentry->IsCheckingGlimpse()) return Finish(false,TEXT("a protector outside shout range should receive no clue"));
+                UE_LOG(LogTemp,Display,TEXT("ORCEN_PRIEST_TEST ok distant protector received no clue"));
+                continue;
+            }
+            if (Peek.Handoff==EHandoff::OwnClue)
+            {
+                if (Sentry->Glimpse.bPriestTip || !Sentry->Glimpse.Goal.Equals(OwnClue,.1) ||
+                    Sentry->Glimpse.Remaining!=OwnClueTime)
+                    return Finish(false,TEXT("the priest's clue should not replace the protector's own"));
+                UE_LOG(LogTemp,Display,TEXT("ORCEN_PRIEST_TEST ok protector kept own clue"));
+                continue;
+            }
+            if (!Sentry->IsCheckingGlimpse() || !Sentry->Glimpse.bPriestTip || !Sentry->SearchDestination().Equals(Seen,.1))
+                return Finish(false,TEXT("the protector should investigate the lost glimpse as a local clue"));
+            Sentry->CheckGlimpse(.10f);
+            if (Sentry->GetPendingMovementInputVector().Dot((Seen-SearchPost).GetSafeNormal2D()) <= .5)
+                return Finish(false,TEXT("the protector should take an actual step toward the unconfirmed clue"));
+            const float Remaining = Sentry->Glimpse.Remaining;
+            SetActorLocation(Seen);
+            Healer->SetActorRotation(FRotator::ZeroRotator);
+            Healer->UpdateEnemy(FirstSample,this);
+            SetActorLocation(Hidden);
+            Healer->UpdateEnemy(.10f,this);
+            if (!StillPrivate() || Sentry->Glimpse.Remaining!=Remaining || !Sentry->SearchDestination().Equals(Seen,.1))
+                return Finish(false,TEXT("repeated glimpses of the same spot should not renew the protector's clue"));
+
+            // Reset facing between the samples to measure this cone's own
+            // confirmation time independently of the preceding look.
+            SetActorLocation(Seen);
+            Healer->SetActorRotation(FRotator::ZeroRotator);
+            Healer->UpdateEnemy(T.SearchDetectTime/Peek.Rate-.025f,this);
+            if (!StillPrivate())
+                return Finish(false,TEXT("a known player still needs the full outer-cone confirmation window"));
+            Healer->SetActorRotation(FRotator::ZeroRotator);
+            Healer->UpdateEnemy(.04f,this);
+            if (!Healer->bHasContact || Healer->PriestProtector()!=Sentry ||
+                Sentry->SearchPartyId()==Search || !Sentry->IsListening() || Sentry->bHasContact ||
+                Sentry->ReportSourceId()!=Healer->GuardId || !Sentry->LastSeenLocation().Equals(Seen,.1))
+                return Finish(false,TEXT("the priest should report the exact location only after confirmation"));
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_PRIEST_TEST ok %s glimpse turned the escort and relayed only after confirmation"),Peek.Name);
+        }
+        Place(Sentry,{1800.,120.,98.15});
+        Sentry->Home=Sentry->PatrolEnd={100.,1050.,98.15};
+        Place(Acolyte,{1800.,240.,98.15});
+        Acolyte->Home=Acolyte->PatrolEnd={100.,1050.,98.15};
         // Keep the heavy's two real posts. The other guards share a
         // nearby post, but are away on patrol during the initial call.
         Heavy->Home={450.,1050.,98.15};

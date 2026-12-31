@@ -115,7 +115,7 @@ Each scenario exits automatically.
 | `./play.sh -OrcenChaseTest` | Check local relays, stale reports, direct sight, isolated guards returning to a pursuit and close-range circling. |
 | `./play.sh -OrcenCombatTest` | Check takedown damage, evading a survivor, healing between attacks and silent kills at or below the damage threshold. |
 | `./play.sh -OrcenSprintTest` | Compare a walk, sprint and late escape against melee attacks and a spell. |
-| `./play.sh -OrcenTraversalTest -OrcenDemoRoster` | Check ladder movement, sound and the west patrol ambush in an isolated roster. Vault from the gallery onto the steps and from every staircase into the courtyard. Test blocked landings and overhead clearance. |
+| `./play.sh -OrcenTraversalTest -OrcenDemoRoster` | Check ladder movement, sound and the west patrol ambush in an isolated roster. Vault from the gallery onto the steps and from every staircase into the courtyard. Check overhead clearance and contact during the fall. |
 | `./play.sh -OrcenGalleryTest` | Check blocked shots on the stairs and ladder, shared climbs in both directions and how guards clear a defended landing. |
 | `./play.sh -OrcenStairTest` | Check movement and travel times on the spiral and turning stairs. Test crouch cover on every flight and recreate a pursuit with the priest in the queue and the last witness at the rear. Verify the first arrival leads the search and the group keeps moving. |
 | `./play.sh -OrcenLadderTest` | Fight through occupied landings and trade blows with a guard on the same ladder. |
@@ -155,9 +155,10 @@ You can also click the page and value arrows. Each launch starts at defaults. Sa
 | Movement and roll | Health, walking and crouching speeds, both sprint speeds, roll timing and cost, climb height and duration. |
 | Stamina and camera | Capacity, drain, regeneration, threshold for sprinting again and camera setup. |
 | Knife / parry | Damage, reach, attack timing, impact camera kick and defensive windows. |
-| Stealth / awareness | Takedowns, sight, hearing, alarms, pursuit and search. |
+| Stealth / awareness | Takedowns, baseline detection timing, hearing, alarms, pursuit and search. |
 | Sentry / acolyte and Heavy / caster | Health, damage, windup, recovery and pursuit speed for each type, plus caster projectile speed. |
 | Priest | Defaults of 50 HP, 450 cm/s top speed, 5 HP/s healing, 600 cm healing range and 1000 cm idle aid range. Set healing to zero to disable both healing and the idle search for patients. |
+| Vision cones | Range, full angle and recognition rate for standard, long, peripheral and close sight. |
 
 ### Adjust climbing, rolls and parries
 
@@ -181,6 +182,8 @@ You can also click the page and value arrows. Each launch starts at defaults. Sa
 | Chase call interval | 1.25 s | Minimum delay between follow-up reports for one listener. |
 | Reaction pause | 0.30 s | Time to take in a report before following it. |
 
+On **Vision cones**, the detection value multiplies recognition progress for a visible target. The fastest matching cone governs the rate, and progress carries across cones while a target remains visible. The long cone defaults to 30° across. See the [vision defaults](Playtesting.md#detection) for each range, angle and rate. Older presets still load their saved standard range and angle.
+
 ### Inspect search coverage
 
 **Debug overlays** in Session controls the visibility of hitboxes, vision cones, search markers, the coverage panel and the tuning and capture shortcuts. Press F3 during play to hide them together. Press again to restore the layers you selected. Combat prompts, saving and tuning still work while overlays are hidden. Presets remember both the master switch and your layer choices.
@@ -190,12 +193,13 @@ Turn on **Debug overlays** and **Draw vision cones** in Session.
 | Marker | Meaning |
 | --- | --- |
 | White arrow | Guard facing. |
-| Silver outline | Approximate view at crouching height, including cover. |
+| Ivory, light blue, amber and violet outlines | Close, standard, peripheral and long sight. The edges show the unobstructed view at crouching height on the player’s walking level. |
 | Cyan ring | Unobstructed footstep range when the guard can respond, including during pursuit and search. |
 | Magenta | Alarm call. |
 | Orange marker and arcs | Reported position and the search boundary, including its directional extension, on the courtyard, stairs and gallery. |
 | Green lines and rings | Routes and stops. |
-| Large amber square | Unchecked. The search party has yet to sample this spot in view. |
+| Large amber square | Unchecked. No searcher has checked this spot, and it is currently out of view. |
+| Light amber square | Unchecked but visible now. A long-only or peripheral-only view needs to stay clear for one observer before it counts. |
 | Teal square | Visible now. A searching guard or the escorting priest has checked this spot and there is still a clear view from the party. |
 | Hollow blue square | Seen earlier. The party has checked this spot and no searcher or escort still sees it. |
 
@@ -203,7 +207,7 @@ Each square represents a spot where a crouched player could hide. Squares on the
 
 Watch for new amber squares when more guards join, and blue squares as guards turn away. With **Draw vision cones** selected, captures record each active leader’s coverage even while overlays are hidden. The `debug_overlays` tuning field records master visibility.
 
-In the capture, `visible_now` (teal) and `seen_earlier` (blue) add up to `seen_cells`. To find out where amber squares remain, compare `unchecked_lower` (courtyard, dais and stairs) with `unchecked_gallery`. Together they add up to `unchecked`.
+In the capture, `visible_now` (teal) and `seen_earlier` (blue) add up to `seen_cells`. To find out where amber squares remain, compare `unchecked_lower` (courtyard, dais and stairs) with `unchecked_gallery`. Together they add up to `unchecked`, including both shades of amber.
 
 ## Save a combat example
 
@@ -227,7 +231,7 @@ Start with the `session` header and the surrounding `frame` records. Then compar
 
 Each `input` record names the `action`. Check `pressed` for a press (1) or release (0) and `gamepad` for controller input. Compare the press with the actual combat event to see whether an action started.
 
-For camera troubleshooting, gameplay frames include `mouse_y` and `right_stick_y` before inversion. Positive values point up. The `look` pair gives yaw and pitch in degrees.
+For camera troubleshooting, gameplay frames include `mouse_y` and `right_stick_y` before inversion. Positive values point up. The `look` pair gives controller yaw and pitch in degrees. When available, `camera_pos` records the camera manager’s cached view position as world X, Y and Z in centimeters. Compare it with the player’s `pos` to measure the camera’s distance and height relative to the player.
 
 B presses and releases record `roll_sprint`. Check `sprinting` for actual movement and `roll_spent` or `roll_denied` for the result of a roll attempt. Left Shift records `sprint`, and Left Alt or Mouse 4 records `roll`. The `left_trigger` and `right_trigger` fields record raw trigger positions for input troubleshooting.
 
@@ -237,7 +241,7 @@ B presses and releases record `roll_sprint`. Check `sprinting` for actual moveme
 | --- | --- |
 | `attack` | RB and left mouse both record this input. Player frames give available guard IDs in `counter` and `stealth`, or -1 for none. |
 | `approach`, `approach_target` | The short step is for a climb or takedown. The target gives the destination. |
-| `knife_contact` | Check the attacker’s facing, selected guard in `other` and guard position in `target_pos`. Read `hit` for damage dealt. |
+| `knife_contact` | Check the attacker’s facing, selected guard in `other` and guard position in `target_pos`. Read `hit` for damage dealt and the struck guard’s `has_identified` for recognition. |
 | `takedown` | Knife impact during a grab. The HP removed appears in `amount`. |
 | `takedown_failed` | The attempt exposed the attacker in `actor` to the intended victim in `other`. A nonlethal ambush produces both takedown events and sets the survivor’s `wounded` flag. |
 
@@ -257,6 +261,8 @@ During an extended parry, `parry_held` is 1 and `parry_drain` shows stamina spen
 
 For ledges, check `can_climb`, `climbing`, `climb_target` and `airborne`. The `traversal_prompt` field distinguishes `climb`, `ladder_up`, `ladder_down`, `vault` and `none`. A successful ledge climb produces a `climb` event followed by `climb_complete`. The `amount` gives the height climbed in centimeters.
 
+For rail vaults, compare the player’s position at `vault` and `vault_release`. The distance to the brace point affects the time before release. At release, `amount` gives the planned drop in centimeters. Follow subsequent airborne frames to see how falling collision resolves contact with guards or scenery.
+
 Player and guard frames include `on_ladder`. While it is 1, `ladder_progress` runs from 0 at the bottom to 1 at the top. Positive `ladder_input` means ascending, negative means descending and zero means holding. This includes the automatic movements to get on and off. A `ladder_blocked` value of 1 means an obstacle stopped the climber. The player's `crouched` flag shows whether they'll step off crouched.
 
 When a player frame catches audible movement, `ladder_sound` is 1 going up, -1 going down or 0 for the step off. A patrol guard who starts a solo check records `investigate_sound`. For a guard detouring from pursuit or search, `ladder_heard` gives the landing height in `amount` and `checking_ladder_sound` stays at 1 during the check. Compare `search_destination` with `last_known` to see where they’re going and what their party knows.
@@ -265,7 +271,11 @@ During a ladder strike, `ladder_attack_direction` is 1 for up or -1 for down, an
 
 ### Trace a sighting or call
 
-For first sightings, `detection_progress` runs from 0 to 1. `has_identified` records whether the guard recognizes you, while `personal_contact` records current contact. Each `guard_call` records its `party_id`, `body_search` flag and caller-to-recipient `distance` in cm. Check `source_in_sweep` and `source_has_contact` to distinguish search recruitment from a direct alert.
+`detection_progress` runs from 0 to 1 for first sightings and for long-only or peripheral-only reacquisition during search. A guard who knows you can have `has_identified` set while the bar is still building and `personal_contact` is false. A turn toward a peripheral glimpse can show up in the guard’s `yaw` before a call. The standard and close cones can immediately restore contact in a clear view. Each `guard_call` records its `party_id`, `body_search` flag and caller-to-recipient `distance` in cm. Check `source_in_sweep` and `source_has_contact` to distinguish search recruitment from a direct alert.
+
+The tuning record lists `SightDistance`, `SightAngle` and `SightRate` for the standard cone. The other cones use the `LongSight`, `PeripheralSight` and `CloseSight` prefixes with the same suffixes.
+
+A fighter frame includes `threat_aware: 1` while the fighter is briefly aware of a nearby threat, such as after hearing footsteps. This is private awareness. Use contact fields and call events to trace confirmed sightings and alerts.
 
 For spoken reports, compare `reported_pos` and `party_id` in the speaker’s `chase_call` and the listener’s `chase_update`. A `chase_relay` marks a searcher repeating a report. Its `actor` is the guard passing it on, `other` is the previous speaker, and `amount` is the original sighting’s serial number. Follow that number across relays to trace a single report. Guard frames include `calling`, `listening` and `report_source` while a call is active.
 
@@ -273,7 +283,7 @@ For `kill_witnessed`, `actor` is the witness who saw the player land the killing
 
 ### Follow a bystander
 
-Civilian frames use roster kinds 6–8. The fields `retaliating`, `fleeing` and `seeking_help` track the response. In `bystander_shout`, `actor` is the civilian who shouted and `other` is the victim. In `bystander_retaliates` and `bystander_flees`, `other` is the attacker. Events involving a civilian include `actor_kind` and `other_kind`. Guard calls use `source_kind` and `recipient_kind`.
+Civilian frames use roster kinds 6–8. The fields `retaliating`, `fleeing` and `seeking_help` track the response. In `bystander_shout`, `actor` is the civilian who shouted. The `other` field identifies the victim for an attack and the player when a collaborator regains sight. The preceding `bystander_reacquired` event identifies the collaborator in `actor` and the returning player in `other`. In `bystander_retaliates` and `bystander_flees`, `other` is the attacker. Events involving a civilian include `actor_kind` and `other_kind`. Guard calls use `source_kind` and `recipient_kind`.
 
 When a collaborator picks a guard post or patrol endpoint to check, `bystander_post` identifies them in `actor`. It records their position at the time of selection. In `bystander_ask`, `actor` is the searching guard who asks and `other` is the collaborator. If the guard accepts the update, `bystander_answer` reverses those roles. Check the associated `chase_update` for `reported_pos`.
 
@@ -297,4 +307,6 @@ A party can already know about a death from another guard’s report. Only a new
 
 Priest frames record `healing_target` and `priest_protector` as fighter IDs, with -1 for none. Check `seeking_guards` and the world position `priest_goal` to follow the priest’s movement. The `heal_start` and `heal_end` events identify the priest in `actor` and patient in `other`. The `amount` in `heal_end` gives total HP restored during that spell.
 
-While the priest contributes sight to an escorted search, `escort_search_leader` gives the leader’s ID and `first_seen_by_guard` counts the party’s cells first checked by the priest.
+While the priest contributes sight to an escorted search, `escort_search_leader` gives the leader’s ID and `first_seen_by_guard` counts the party’s cells first checked by the priest. The priest uses the same cones and can turn toward a glimpse while keeping cover with their guard.
+
+When a protector accepts a glimpse tip, `priest_glimpse_tip` records the priest in `actor`, the protector in `other` and the priest’s location in `pos`. In the protector’s frames, compare the temporary `search_destination` with `last_known`. The party keeps its shared report, deadline and coverage. Use the contact and call fields to check when a sighting becomes a confirmed report.

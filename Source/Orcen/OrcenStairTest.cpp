@@ -368,6 +368,34 @@ void AOrcenFighter::RunStairTest()
                 Lower < Upper && Partial > 0. && Partial < Full &&
                 FMath::IsNearlyEqual(Travel,Partial*GuardSpeed,1.),Name,
                 TEXT("travel costs follow the bend and count only the remaining steps between treads"));
+            const int32 LastTread = FMath::Min(Upper,Path.Num()-3);
+            const FVector A = Path[Lower], B = Path[LastTread], Bend = Path[(Lower+LastTread)/2];
+            TArray<FVector> Forecast;
+            auto FollowsBend = [&](FVector From, FVector To)
+            {
+                if (!OrcenRoutes::ForecastPath(GetWorld(),From,To,GuardSpeed,Forecast) || Forecast.Num()<4 ||
+                    !Forecast[0].Equals(From,.1) || !Forecast.Last().Equals(To,.1)) return false;
+                double Distance = 0.;
+                for (int32 I=1; I<Forecast.Num(); ++I) Distance += FVector::Dist(Forecast[I-1],Forecast[I]);
+                return Distance > FVector::Dist(From,To)*1.1 &&
+                    Forecast.ContainsByPredicate([&](FVector Point) { return Point.Equals(Bend,.1); });
+            };
+            Check(Lower < LastTread && (!Flight.bSpiral || !OrcenRoutes::Clear(GetWorld(),A,B,true)) &&
+                FollowsBend(A,B) && FollowsBend(B,A),Name,TEXT("the forecast follows intermediate treads around the bend in both directions"));
+            if (Flight.bSpiral)
+            {
+                const FVector Rungs(RungX,LadderY,GalleryStandOffset);
+                const FVector Lip = Rungs + FVector(0.,0.,DeckZ+LipClearance);
+                auto FollowsLadder = [&](FVector From, FVector To, FVector FirstGrip, FVector LastGrip)
+                {
+                    return OrcenRoutes::ForecastPath(GetWorld(),From,To,GuardSpeed,Forecast) && Forecast.Num()==4 &&
+                        Forecast[0].Equals(From,.1) && Forecast[1].Equals(FirstGrip,.1) &&
+                        Forecast[2].Equals(LastGrip,.1) && Forecast.Last().Equals(To,.1);
+                };
+                Check(FollowsLadder(LadderFoot(),LadderTop(),Rungs,Lip) &&
+                    FollowsLadder(LadderTop(),LadderFoot(),Lip,Rungs),TEXT("ladder"),
+                    TEXT("the forecast climbs the rung line between the two landings in either direction"));
+            }
         }
         if (Trip == ETrip::PlayerUp)
         {

@@ -44,6 +44,16 @@ struct FOrcenTuning
     float TakedownDamage = 100.f;
     float SightDistance = 1450.f;
     float SightAngle = 135.f;
+    float SightRate = 1.f;
+    float LongSightDistance = 2400.f;
+    float LongSightAngle = 30.f;
+    float LongSightRate = .60f;
+    float PeripheralSightDistance = 500.f;
+    float PeripheralSightAngle = 160.f;
+    float PeripheralSightRate = .75f;
+    float CloseSightDistance = 150.f;
+    float CloseSightAngle = 180.f;
+    float CloseSightRate = 1.f;
     float AlertRadius = 1600.f;
     float ApproachDistance = 75.f;
     float ChaseCallInterval = 1.25f;

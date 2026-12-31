@@ -228,10 +228,10 @@ void BuildOrcenCourtyard(UWorld& World)
     // A writing desk with a west-facing knee opening and solid panels on the other three sides.
     auto WritingDesk = [&](FVector At)
     {
-        constexpr double Length = 184., Width = 216.;
+        constexpr double Length = 128., Width = 144.;
         constexpr double Clearance = OrcenCover::CrouchedClearance+3.;
-        constexpr double TopThickness = 18., Top = Clearance+TopThickness;
-        constexpr double SideThickness = 12., BackThickness = 18.;
+        constexpr double TopThickness = 9., Top = Clearance+TopThickness;
+        constexpr double SideThickness = 10., BackThickness = 12.;
         constexpr double HalfLength = Length*.5, HalfWidth = Width*.5;
         LowRoof(Oak, At, Length, Width, Clearance, TopThickness);
         Block(Oak, At + FVector(HalfLength-BackThickness*.5,0,Clearance*.5),
@@ -241,28 +241,29 @@ void BuildOrcenCourtyard(UWorld& World)
             const double Y = Side*(HalfWidth-SideThickness*.5);
             const double Face = Side*HalfWidth;
             Block(Oak, At + FVector(0,Y,Clearance*.5), {Length,SideThickness,Clearance}, true);
-            Block(Iron, At + FVector(0,Y,9), {Length,SideThickness+2.,18});
-            Block(Iron, At + FVector(0,Face,77), {142,3,94});
-            Block(Brass, At + FVector(0,Face+Side*2.,77), {27,2,27}, false, FRotator(45,0,0));
-            Block(Oak, At + FVector(0,Face+Side*3.,77), {17,2,17}, false, FRotator(45,0,0));
-            Block(Iron, At + FVector(0,Face,Top-7.), {Length-7.,4,5});
-            Block(Brass, At + FVector(Side*HalfLength,0,Top-10.), {4,Width-4.,4});
+            Block(Iron, At + FVector(0,Y,9), {Length,SideThickness+.4,18});
+            // Sink the metalwork into the panels, leaving a small surface reveal.
+            Block(Iron, At + FVector(0,Face-Side*1.3,77), {Length-26.,3,94});
+            Block(Brass, At + FVector(0,Face-Side*.6,77), {22,2,22}, false, FRotator(45,0,0));
+            Block(Oak, At + FVector(0,Face-Side*.4,77), {14,2,14}, false, FRotator(45,0,0));
+            Block(Iron, At + FVector(0,Face-Side*1.8,Top-7.), {Length-6.,4,5});
+            Block(Brass, At + FVector(Side*HalfLength,0,Top-5.), {4,Width-4.,3});
         }
-        for (double Y : {-64.,0.,64.})
+        for (double Y : {-39.,0.,39.})
         {
-            Block(Iron, At + FVector(HalfLength,Y,78), {4,56,110});
-            Block(Claret, At + FVector(HalfLength+3.,Y,78), {4,46,100});
-            Block(Brass, At + FVector(HalfLength+6.,Y,78), {2,26,26}, false, FRotator(0,0,45));
-            Block(Oak, At + FVector(HalfLength+8.,Y,78), {2,17,17}, false, FRotator(0,0,45));
+            Block(Iron, At + FVector(HalfLength,Y,78), {4,34,110});
+            Block(Claret, At + FVector(HalfLength+3.,Y,78), {4,29,100});
+            Block(Brass, At + FVector(HalfLength+6.,Y,78), {2,16,16}, false, FRotator(0,0,45));
+            Block(Oak, At + FVector(HalfLength+8.,Y,78), {2,11,11}, false, FRotator(0,0,45));
         }
-        Block(Claret, At + FVector(0,0,Top+1), {Length-7.,78,2});
-        for (double Y : {-33.,33.})
-            Block(Brass, At + FVector(0,Y,Top+2), {Length-10.,3,1});
-        Block(Iron, At + FVector(25,0,Top+5), {51,52,6});
-        Block(Limestone, At + FVector(24,0,Top+9), {47,49,4});
-        Block(Claret, At + FVector(25,0,Top+12), {51,52,3});
-        Block(Brass, At + FVector(28,0,Top+14), {5,29,2});
-        Block(Brass, At + FVector(28,0,Top+14), {20,5,2});
+        Block(Claret, At + FVector(0,0,Top+1), {Length-6.,56,2});
+        for (double Y : {-23.,23.})
+            Block(Brass, At + FVector(0,Y,Top+2), {Length-8.,2.5,1});
+        Block(Iron, At + FVector(16,0,Top+3.5), {34,36,3});
+        Block(Limestone, At + FVector(15.5,0,Top+6), {32,34,2});
+        Block(Claret, At + FVector(16,0,Top+8), {34,36,2});
+        Block(Brass, At + FVector(18,0,Top+9.5), {3,19,1});
+        Block(Brass, At + FVector(18,0,Top+9.5), {13,4,1});
     };
 
     // Mortared side walls and a continuous low lintel leave both mouths open.
@@ -332,6 +333,15 @@ void BuildOrcenCourtyard(UWorld& World)
 
     // Both faces of the shrines have a pointed niche and a gilded sun.
     // Quarter-turn the whole assembly to face the central side passage.
+    auto* ShrinePlinth = MakeBlockGroup(Slate,Solid);
+    auto* ShrineMolding = MakeBlockGroup(Limestone,Solid);
+    for (auto* Footing : {ShrinePlinth,ShrineMolding})
+    {
+        // A capsule should slide along the foot of the shrine. The narrow
+        // molding cannot support an ordinary walking step into the stem.
+        Footing->CanCharacterStepUpOn = ECB_No;
+        Footing->SetWalkableSlopeOverride(FWalkableSlopeOverride(WalkableSlope_Unwalkable,0.f));
+    }
     auto Shrine = [&](FVector At, bool Across = false)
     {
         const FRotator Facing(0, Across ? 90. : 0., 0);
@@ -339,8 +349,8 @@ void BuildOrcenCourtyard(UWorld& World)
         {
             Block(Finish, At + Facing.RotateVector(Offset), Size, Solid, FRotator(0,Facing.Yaw,Roll));
         };
-        Part(Slate, {0,0,14}, {140,180,28}, true);
-        Part(Limestone, {0,0,33}, {132,172,10}, true);
+        ShrinePlinth->AddInstance(FTransform(Facing,At+FVector(0,0,14),FVector(140,180,28)/100.));
+        ShrineMolding->AddInstance(FTransform(Facing,At+FVector(0,0,33),FVector(132,172,10)/100.));
         Part(Granite, {0,0,120}, {118,156,164}, true);
         Part(Limestone, {0,0,208}, {140,180,12}, true);
         Part(Iron, {0,0,220}, {122,164,12}, true);
@@ -466,7 +476,7 @@ void BuildOrcenCourtyard(UWorld& World)
     // Keep the circuit around the chapel stairs open on both floors.
     for (double Side : {-1.,1.}) Reliquary({-1600,Side*875,0});
     Desk({1870,-1240,0});
-    WritingDesk({-1960,-880,0});
+    WritingDesk({-1946,-880,0});
     ServicePassage({-1650,1160,0});
     Shrine({-1930,-430,0});
     Shrine({-1970,570,0});

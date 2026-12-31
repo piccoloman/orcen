@@ -4,6 +4,7 @@
 #include "OrcenRecorder.h"
 #include "OrcenSearchCoverage.h"
 #include "OrcenTestCast.h"
+#include "OrcenVision.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Engine/World.h"
@@ -68,7 +69,8 @@ void AOrcenFighter::RunPartyTest()
     static FChecks QA{TEXT("PARTY")};
     static int32 Frame = 0, Id = 0, Seen = 0, Cells = 0, Added = 0;
     static float Arrived = -1.f, FirstMove = -1.f, Called = -1.f, Joined = -1.f, Expired = -1.f;
-    static bool bMonotone = true, bShared = true, bStayedLost = true, bWalked = false, bScanned = false;
+    static bool bMonotone = true, bShared = true, bStayedLost = true, bWalked = false, bRecruitMoved = false;
+    static FVector RecruitArrival;
     static const FVector Point(-716.592,-867.663,98.15), Escape(265.109,-657.720,0.);
     const float Time = GetWorld()->GetTimeSeconds();
     if (++Frame < 4) return;
@@ -126,7 +128,7 @@ void AOrcenFighter::RunPartyTest()
         Arrived = Time;
         const double Distance = FVector::Dist2D(Lead->GetActorLocation(),Point);
         UE_LOG(LogTemp,Display,TEXT("Party arrival %.2fs, %.2f cm from last sighting"),Time,Distance);
-        QA.Check(Distance <= 30.1 && Lead->bInspecting && Lead->bScanning,
+        QA.Check(Distance <= 30.1 && Lead->bInspecting,
             TEXT("leader reaches the actual point and inspects it"));
         QA.Check(Lead->SearchSecondsLeft() >= 17.9f,TEXT("pursuit and travel did not spend the search budget"));
         QA.Check(FVector::DotProduct(Lead->InitialSearchHeading(),Escape.GetSafeNormal2D()) > .9,
@@ -175,8 +177,9 @@ void AOrcenFighter::RunPartyTest()
         if (Joined < 0.f && Recruit->bFanningOut)
         {
             Joined = Time;
-            const double Distance = FMath::Min(FVector::Dist2D(Recruit->GetActorLocation(),Point),
-                FVector::Dist2D(Lead->GetActorLocation(),Recruit->GetActorLocation()));
+            RecruitArrival = Recruit->GetActorLocation();
+            const double Distance = FMath::Min(FVector::Dist2D(RecruitArrival,Point),
+                FVector::Dist2D(Lead->GetActorLocation(),RecruitArrival));
             UE_LOG(LogTemp,Display,TEXT("Party joined %.2fs at %.1f cm"),Time,Distance);
             QA.Check(Called > 0.f && Time > Called && Distance <= 235.,
                 TEXT("recruit reaches the report or leader before starting to search"));
@@ -191,8 +194,10 @@ void AOrcenFighter::RunPartyTest()
             bShared &= Recruit->SearchPartyId() == Id && Recruit->SearchCoverageCount() == Seen &&
                 FMath::Abs(Recruit->SearchSecondsLeft() - Lead->SearchSecondsLeft()) < .1f &&
                 Recruit->LastSeenLocation().Equals(Point,.1) && !Recruit->bHasContact;
-            bScanned |= Recruit->bScanning &&
-                FVector::Dist2D(Recruit->GetActorLocation(),Point) < Recruit->CoverageRadius()+1.;
+            const FVector RecruitPos = Recruit->GetActorLocation();
+            bRecruitMoved |= Recruit->bFanningOut && Recruit->SearchLeg >= 0 &&
+                FVector::Dist2D(RecruitPos,RecruitArrival) > 90. &&
+                FVector::Dist2D(RecruitPos,Point) < Recruit->CoverageRadius()+1.;
         }
     }
     else if (Arrived > 0.f)
@@ -202,7 +207,8 @@ void AOrcenFighter::RunPartyTest()
         QA.Check(Added >= 5,TEXT("late patrol adds new cells to the leader's map"));
         QA.Check(bWalked,TEXT("leader physically follows the last observed heading"));
         QA.Check(bStayedLost,TEXT("hidden player never changes the search report"));
-        QA.Check(Joined > 0.f && bShared && bScanned,TEXT("recruit shares time and visible ground, then scans in person"));
+        QA.Check(Joined > 0.f && bShared && bRecruitMoved,
+            TEXT("recruit shares time and visible ground while moving through its sector"));
         QA.Check(Cells > 50 && Seen > Cells*.5 && Seen <= Cells && bMonotone,
             TEXT("shared visible coverage accumulates without resets"));
         QA.Check(FMath::Abs(Time-Arrived-18.f) < .12f,TEXT("joining does not renew the deadline"));
@@ -469,12 +475,12 @@ void AOrcenFighter::RunBodyTest()
     {
         bShared &= Observer->IsBodySearch() && Ally->IsBodySearch() && Ally->SearchPartyId() == Id &&
             Ally->SearchLeader() == Observer && !Observer->bHasContact && !Ally->bHasContact;
-        if (!Observer->bInspecting && Observer->bScanning && Ally->bScanning)
+        if (!Observer->bInspecting && Ally->bFanningOut && Observer->SearchLeg >= 0 && Ally->SearchLeg >= 0)
             bSplit |= FVector::Dist2D(Observer->GetActorLocation(),Ally->GetActorLocation()) > 265.;
         return;
     }
     QA.Check(bShared,TEXT("a guard called to the body shares the original investigation"));
-    QA.Check(bSplit,TEXT("body searchers fan out and stop in separate areas"));
+    QA.Check(bSplit,TEXT("body searchers fan out into separate areas"));
     QA.Check(FMath::Abs(Time-Arrived-18.f) < .12f && !Ally->SearchPartyId(),TEXT("body investigation expires once for everyone"));
     Ended = Time;
     Place(Observer,{-950,0,98},90.);
@@ -687,11 +693,12 @@ void AOrcenFighter::RunCoordinationTest()
             const FVector ToSpot = Spot - Lead->GetActorLocation();
             // A helper heading for a stair can already be beyond detection
             // range even with an unobstructed sight line across the aisle.
-            const double Range = FVector::Dist2D(Witness->GetActorLocation(), Spot);
-            if (ToSpot.Size2D() < 300. || Range < 230. || Range > OrcenTuning().SightDistance) continue;
+            const FVector WitnessDelta = Spot-Witness->GetActorLocation();
+            if (ToSpot.Size2D() < 300. || WitnessDelta.SizeSquared() < FMath::Square(230.) ||
+                !OrcenVision::Evaluate(WitnessDelta.GetSafeNormal2D(),WitnessDelta).bFocused) continue;
             SetActorLocation(Spot);
             if (!Witness->HasSight(this) || (Lead->HasSight(this) &&
-                FVector::DotProduct(ToSpot.GetSafeNormal2D(),Lead->GetActorForwardVector()) > .35)) continue;
+                OrcenVision::Evaluate(Lead->GetActorForwardVector(),ToSpot).Rate > 0.f)) continue;
             QA.Check(bConsistent && Seen > 0,TEXT("same leader, report and accumulated coverage through both joins"));
             QA.Check(FMath::Abs(Time-Start+Lead->SearchSecondsLeft()-OrcenTuning().SearchTime) < .1f,
                 TEXT("membership changes did not restart or extend the first search"));

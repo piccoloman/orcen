@@ -2,10 +2,17 @@
 
 #if !UE_BUILD_SHIPPING
 #include "Camera/PlayerCameraManager.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/PoseableMeshComponent.h"
 #include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/SpringArmComponent.h"
+#include "HAL/FileManager.h"
 #include "InputKeyEventArgs.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
+#include "UnrealClient.h"
 
 // Exercise actual input processing, controller, spring arm and final camera
 // cache over game ticks. Hold both extremes long enough for visual inspection.
@@ -16,6 +23,9 @@ void AOrcenFighter::RunCameraTest()
     static double FreeYaw=0.;
     static bool bEased = false, bReversed = false, bInBounds = true;
     ++Frame;
+    static const bool bScreenshots = FParse::Param(FCommandLine::Get(),TEXT("OrcenCameraScreenshots"));
+    if (bScreenshots && Frame < 8) return;
+    if (bScreenshots && Frame == 8) Frame = 379;
     APlayerController* PC = CastChecked<APlayerController>(GetController());
     FOrcenTuning& T = OrcenTuning();
     const double Pitch = FRotator::NormalizeAxis(PC->GetControlRotation().Pitch);
@@ -46,6 +56,467 @@ void AOrcenFighter::RunCameraTest()
     {
         PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key, Event, Value, 1));
     };
+
+    if (Frame > 378)
+    {
+        enum class EConfined { Setup, Enter, Settle, Aim, Wall, Exit, Clear, Desk, DeskPitch, DeskLook, DeskExit, DeskClear,
+            ReplaySetup, ReplaySettle, Replay, WalkSetup, WalkIn, WalkHold, WalkOut, WalkClear, Done };
+        struct FCameraKey { float Time; double Yaw, Pitch; };
+        // 12:38:54. Replay the control angles on both sides of the two
+        // discontinuities, including their clear returns.
+        static const FCameraKey FastTurn[] = {
+            {0.f,-13.56,-13.79}, {.100f,-22.89,-13.79}, {.202f,-32.26,-13.79},
+            {.304f,-41.33,-13.79}, {.506f,-48.96,-13.79}, {.808f,-48.96,-13.79},
+            {1.214f,-48.96,-.61}, {1.920f,-48.95,-28.44}, {2.223f,-24.05,-28.94},
+            {2.425f,-.63,-25.63}, {2.730f,15.76,-13.85}, {3.15f,15.76,-13.85}
+        };
+        static const FCameraKey SlowTurn[] = {
+            {0.f,-12.64,-16.65}, {.101f,-14.24,-16.65}, {.202f,-15.85,-16.65},
+            {.304f,-17.49,-16.65}, {.406f,-19.11,-16.65}, {.709f,-23.12,-16.65},
+            // Take the same turn farther for a shorter desk footprint.
+            {1.20f,-53.,-16.65}, {1.48f,-53.,-16.65}, {1.82f,-23.12,-16.65},
+            {1.92f,-13.45,-16.37}, {2.02f,-1.11,-16.37}, {2.25f,16.35,-16.37}, {2.85f,16.35,-16.37}
+        };
+        // 13:44:26 and 13:44:37. A small downward tilt snapped the arm
+        // inward by 269 cm and 282 cm at these stationary desk positions.
+        static const FCameraKey DeskTilt[] = {
+            {0.f,16.41,-15.56}, {.101f,14.12,-17.25}, {.202f,9.68,-19.28}, {.303f,6.40,-20.45},
+            {.504f,6.40,-20.52}, {.604f,6.40,-24.36}, {.806f,8.50,-28.07}, {1.010f,17.94,-24.06},
+            {1.110f,19.72,-16.40}, {1.314f,21.70,-6.45}, {1.922f,21.70,-5.40}
+        };
+        static const FCameraKey DeskTiltAndTurn[] = {
+            {0.f,46.38,-5.71}, {.101f,44.17,-5.98}, {.192f,37.85,-8.30}, {.308f,25.63,-12.37},
+            {.408f,18.66,-18.24}, {.509f,17.53,-25.63}, {.611f,17.47,-29.37}, {.915f,17.47,-29.37},
+            {1.017f,17.47,-24.82}, {1.119f,17.88,-17.40}, {1.219f,17.88,-16.29}, {1.726f,17.88,-16.29}
+        };
+        static const FCameraKey DeskTiltAtSide[] = {
+            {0.f,36.04,-23.27}, {.101f,46.34,-23.27}, {.201f,55.84,-23.27}, {.302f,61.85,-23.27},
+            {.605f,61.85,-23.27}, {.707f,61.85,-24.44}, {.806f,61.85,-26.64}, {1.009f,61.85,-28.26},
+            {1.213f,51.64,-24.14}, {1.315f,46.80,-17.39}, {1.415f,46.38,-9.75}, {1.820f,46.38,-5.71},
+            {2.350f,17.88,-16.29}
+        };
+        struct FCameraReplay { double X, WallClearance, Facing; TConstArrayView<FCameraKey> Keys; };
+        static const FCameraReplay Replays[] = {
+            {-1972.29,49.792,98.91,FastTurn}, {-1977.326,39.001,102.6,SlowTurn},
+            {-1933.001,68.850,11.77,DeskTilt}, {-1946.393,59.859,-161.30,DeskTiltAndTurn},
+            {-1946.393,59.859,-161.30,DeskTiltAtSide}
+        };
+        static EConfined Step = EConfined::Setup;
+        static float Started = 0.f;
+        static bool bCrawledInside = false, bViewStayedUsable = true, bTunnelTilt = false, bCapturedCrawl = false;
+        static int32 ReplayIndex = 0;
+        static FVector ReplayPosition, PreviousReplayEye;
+        static float PreviousReplayTime = 0.f;
+        static double WorstReplayJump = 0., WorstReplayAngle = 0., MinReplayReach = 0., MinNominalReach = 0.;
+        static double WorstAimError = 0., ClosestSnapAngleError = 0., ReachAtSnap = 0.;
+        static bool bReplayStable = true, bNominalObstructed = false, bReplayCaptured = false;
+        struct FDeskWalk
+        {
+            FVector Eye, Pawn, HoldOffset;
+            double WorstShift = 0., WorstHoldDrift = 0.;
+            bool bContinuous = true, bEntered = false, bHeld = true, bExited = false;
+        };
+        static FDeskWalk DeskWalk;
+        UWorld* World = GetWorld();
+        const float Now = World->GetTimeSeconds(), Age = Now-Started;
+        const FVector Pos = GetActorLocation(), Eye = PC->PlayerCameraManager->GetCameraLocation();
+        const FRotator Aim = PC->PlayerCameraManager->GetCameraRotation();
+        const auto* Body = FindComponentByClass<UPoseableMeshComponent>();
+        const FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenConfinedCameraTest),false,this);
+        const auto Next = [Now](EConfined State) { Step = State; Started = Now; };
+        const auto Capture = [](const TCHAR* Name)
+        {
+            if (!bScreenshots) return;
+            const FString Directory = FPaths::ProjectSavedDir()/TEXT("Screenshots/OrcenCamera");
+            IFileManager::Get().MakeDirectory(*Directory,true);
+            FScreenshotRequest::RequestScreenshot(Directory/Name,false,true);
+        };
+        const auto Finish = [&]()
+        {
+            Send(EKeys::W,0.f,IE_Released);
+            Send(EKeys::S,0.f,IE_Released);
+            Send(EKeys::Gamepad_LeftX,0.f);
+            Send(EKeys::Gamepad_LeftY,0.f);
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST %s (%d failures)"),Failures ? TEXT("FAILED") : TEXT("PASS"),Failures);
+            FPlatformMisc::RequestExitWithStatus(false,Failures ? 1 : 0);
+        };
+        const auto Place = [&](FVector At, FRotator Look)
+        {
+            ConsumeMovementInputVector();
+            GetCharacterMovement()->StopMovementImmediately();
+            SetActorLocationAndRotation(At,FRotator(0.,Look.Yaw,0.));
+            GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+            PC->SetControlRotation(Look);
+        };
+        const auto ClearCamera = [&]()
+        {
+            const auto Probe = FCollisionShape::MakeSphere(FMath::Max(2.f,Boom->ProbeSize-1.f));
+            return !World->OverlapBlockingTestByChannel(Eye,FQuat::Identity,ECC_Camera,Probe,Query);
+        };
+        struct FNominalArm { double Reach; bool bBlocked; };
+        const auto NominalArm = [&]() -> FNominalArm
+        {
+            const FVector Pivot = Pos+Boom->TargetOffset;
+            const FVector Desired = Pivot - Aim.Vector()*T.CameraDistance + Aim.RotateVector(Boom->SocketOffset);
+            FHitResult Obstruction;
+            const bool bBlocked = World->SweepSingleByChannel(Obstruction,Pivot,Desired,FQuat::Identity,Boom->ProbeChannel,
+                FCollisionShape::MakeSphere(Boom->ProbeSize),Query);
+            return {FVector::Dist2D(Pivot,Desired) * (bBlocked ? Obstruction.Time : 1.),bBlocked};
+        };
+        const auto VisibleBody = [&]() { return Body && Body->IsVisible() && !Body->bOwnerNoSee; };
+        const auto SampleDeskWalk = [&]()
+        {
+            const double Shift = FVector::Dist(Eye-Pos,DeskWalk.Eye-DeskWalk.Pawn);
+            const double Limit = 5. + 950.*World->GetDeltaSeconds();
+            const auto Probe = FCollisionShape::MakeSphere(FMath::Max(2.f,Boom->ProbeSize-1.f));
+            const bool bSweptClear = !World->SweepTestByChannel(DeskWalk.Eye,Eye,FQuat::Identity,ECC_Camera,Probe,Query);
+            const bool bSmooth = ClearCamera() && bSweptClear && VisibleBody() && Shift <= Limit &&
+                FVector::Dist2D(Pos,Eye) > 65.;
+            if (DeskWalk.bContinuous && !bSmooth)
+                UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST desk walk step %d at %s eye %s relative shift %.1f / %.1f clear sweep %d"),
+                    int32(Step),*Pos.ToString(),*Eye.ToString(),Shift,Limit,bSweptClear);
+            DeskWalk.WorstShift = FMath::Max(DeskWalk.WorstShift,Shift);
+            DeskWalk.bContinuous &= bSmooth;
+            DeskWalk.Pawn = Pos;
+            DeskWalk.Eye = Eye;
+        };
+        const auto CrawlView = [&]()
+        {
+            return IsUnderLowCover() && FVector::Dist2D(Pos,Eye) > 65. && VisibleBody() && ClearCamera();
+        };
+        const auto PeripheralView = [&]()
+        {
+            // Sample off-center rays inside the view. Stop before the
+            // freestanding reliquary farther east, past the whole desk.
+            constexpr double CourtyardX = -1720.;
+            int32 ClearRays = 0;
+            for (const FRotator Offset : {FRotator(0.,-21.,0.),FRotator(0.,21.,0.),FRotator(15.,0.,0.)})
+            {
+                const FVector Ray = (Aim+Offset).Vector();
+                const FVector BeyondDesk = Eye + Ray*((CourtyardX-Eye.X)/Ray.X);
+                ClearRays += !World->LineTraceTestByChannel(Eye,BeyondDesk,ECC_Visibility,Query);
+            }
+            return ClearRays;
+        };
+        if (Step != EConfined::Setup && Age > 5.f)
+        {
+            UE_LOG(LogTemp,Error,TEXT("Camera confined fixture timed out at step %d position %s eye %s"),
+                int32(Step),*Pos.ToString(),*Eye.ToString());
+            Expect(false,TEXT("confined camera test completes each movement step"));
+            Finish();
+            return;
+        }
+        switch (Step)
+        {
+        case EConfined::Setup:
+            T.bEnableAI = false;
+            Place({-1935.,1160.,98.15},FRotator::ZeroRotator);
+            Send(EKeys::C,1.f,IE_Pressed);
+            Send(EKeys::C,0.f,IE_Released);
+            Send(EKeys::W,1.f,IE_Pressed);
+            Next(EConfined::Enter);
+            break;
+        case EConfined::Enter:
+            if (!bTunnelTilt && Pos.X > -1740.)
+            {
+                PC->SetControlRotation(FRotator(-13.,0.,0.));
+                bTunnelTilt = true;
+            }
+            if (Pos.X > -1740.)
+            {
+                bCrawledInside |= GetVelocity().X > T.CrouchSpeed*.8 && GetCharacterMovement()->IsMovingOnGround();
+                bViewStayedUsable &= CrawlView() && Pos.X-Eye.X > 65.;
+            }
+            if (bScreenshots && !bCapturedCrawl && Pos.X > -1705. && Pos.X < -1670. && FMath::Abs(VisiblePitch+13.) < .1)
+            {
+                Capture(TEXT("TunnelCrawlDown"));
+                bCapturedCrawl = true;
+            }
+            if (Pos.X < -1665.) break;
+            Send(EKeys::W,0.f,IE_Released);
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            Expect(bCrawledInside && bViewStayedUsable,TEXT("the third-person camera follows the player while crawling into the passage"));
+            Next(EConfined::Settle);
+            break;
+        case EConfined::Settle:
+            if (Age < .25f) break;
+            Expect(CrawlView() && Eye.Z < 156.-Boom->ProbeSize+1. && Pos.X-Eye.X > 65.,
+                TEXT("the low third-person follow view clears the passage ceiling and walls"));
+            Capture(TEXT("TunnelFollow"));
+            Next(EConfined::Aim);
+            break;
+        case EConfined::Aim:
+            Send(EKeys::Gamepad_RightX,Age < .30f ? .5f : 0.f);
+            Send(EKeys::Gamepad_RightY,Age < .30f ? .5f : 0.f);
+            if (Age < .42f) break;
+            Expect(IsUnderLowCover() && ClearCamera() && Aim.Yaw > 10. && VisiblePitch > 5. &&
+                Aim.Equals(PC->GetControlRotation(),.1),TEXT("the passage camera follows independent yaw and pitch input without clipping"));
+            PC->SetControlRotation(FRotator(0.,90.,0.));
+            Send(EKeys::W,1.f,IE_Pressed);
+            Next(EConfined::Wall);
+            break;
+        case EConfined::Wall:
+            if (Age < .7f) break;
+            Expect(IsUnderLowCover() && ClearCamera() && Pos.Y > 1190. && Pos.Y < 1220. &&
+                FMath::Abs(GetVelocity().Y) < 5. && Eye.Y > 1072. && Eye.Y < 1248.,
+                TEXT("the crawling player and third-person camera cannot cross the passage wall"));
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            Next(EConfined::Exit);
+            break;
+        case EConfined::Exit:
+            if (Pos.X < -1270.) break;
+            Expect(bCrouchedStance && !IsUnderLowCover() && FVector::Dist2D(Pos,Eye) > 140. && VisibleBody() && ClearCamera(),
+                TEXT("walking out restores the ordinary third-person follow distance"));
+            Send(EKeys::W,0.f,IE_Released);
+            Capture(TEXT("ClearThirdPerson"));
+            Next(EConfined::Clear);
+            break;
+        case EConfined::Clear:
+            if (Age < .20f) break;
+            // 12:13:04. Look east across the desk from the recorded pause.
+            Place({-1937.627,-868.787,98.15},FRotator(-13.,-5.,0.));
+            Next(EConfined::Desk);
+            break;
+        case EConfined::Desk:
+        {
+            if (Age < .30f) break;
+            const FVector Heading = FRotator(0.,Aim.Yaw,0.).Vector();
+            const FVector TowardPlayer = (Pos-Eye).GetSafeNormal2D();
+            const double Range = FVector::Dist2D(Pos,Eye);
+            const int32 OutsideRays = PeripheralView();
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST desk eye %s aim %s range %.1f, %d clear peripheral rays"),
+                *Eye.ToString(),*Aim.ToString(),Range,OutsideRays);
+            Expect(IsUnderLowCover() && VisibleBody() && ClearCamera() && Range > 180. && Heading.Dot(TowardPlayer) > .95 &&
+                FMath::Abs(VisiblePitch+13.) < .1 && OutsideRays > 0,
+                TEXT("the recorded third-person view centers the visible player with peripheral sight past the smaller desk"));
+            Capture(TEXT("DeskPastEast"));
+            Next(EConfined::DeskPitch);
+            break;
+        }
+        case EConfined::DeskPitch:
+            Send(EKeys::Gamepad_RightY,Age >= .15f && Age < .45f ? -1.f : 0.f);
+            if (Age < .57f) break;
+            Expect(IsUnderLowCover() && VisibleBody() && ClearCamera() && FVector::Dist2D(Pos,Eye) > 25. &&
+                VisiblePitch < -29. && Aim.Equals(PC->GetControlRotation(),.1),
+                TEXT("the camera can look down freely while the boom clears the desk"));
+            PC->SetControlRotation(FRotator(0.,-5.,0.));
+            Next(EConfined::DeskLook);
+            break;
+        case EConfined::DeskLook:
+            if (Age < .30f) break;
+            Expect(IsUnderLowCover() && VisibleBody() && ClearCamera() && FVector::Dist2D(Pos,Eye) > 65. &&
+                FMath::Abs(VisiblePitch) < .1,TEXT("level east-facing aim remains in third person without clipping"));
+            PC->SetControlRotation(FRotator(0.,180.,0.));
+            Send(EKeys::W,1.f,IE_Pressed);
+            Next(EConfined::DeskExit);
+            break;
+        case EConfined::DeskExit:
+            if (Pos.X > -2180.) break;
+            Send(EKeys::W,0.f,IE_Released);
+            PC->SetControlRotation(FRotator(-13.,0.,0.));
+            Next(EConfined::DeskClear);
+            break;
+        case EConfined::DeskClear:
+            if (Age < .30f) break;
+            Expect(!IsUnderLowCover() && FVector::Dist2D(Pos,Eye) > 85. && Eye.Z < 270. && VisibleBody() && ClearCamera(),
+                TEXT("leaving the desk restores the ordinary third-person follow view"));
+            Capture(TEXT("DeskExitClear"));
+            Next(EConfined::ReplaySetup);
+            break;
+        case EConfined::ReplaySetup:
+        {
+            if (Age < .20f) break;
+            const FCameraReplay& Replay = Replays[ReplayIndex];
+            const FCameraKey& Key = Replay.Keys[0];
+            // The recording specifies how close each pawn was to the inside
+            // panel. Sweep the real capsule radius at waist height so a
+            // different desk width keeps both poses clear of the wall.
+            const FVector Lane(Replay.X,-880.,98.15);
+            const float Radius = GetCapsuleComponent()->GetScaledCapsuleRadius();
+            FHitResult Panel;
+            const bool bFoundPanel = World->SweepSingleByChannel(Panel,Lane,Lane+FVector(0,150,0),
+                FQuat::Identity,ECC_Camera,FCollisionShape::MakeSphere(Radius),Query) &&
+                !Panel.bStartPenetrating && Panel.ImpactNormal.Y < -.99;
+            if (!bFoundPanel)
+            {
+                Expect(false,TEXT("the desk replay can fit a pawn beside the actual inside panel"));
+                Finish();
+                break;
+            }
+            ReplayPosition = Lane;
+            ReplayPosition.Y = Panel.Location.Y - FMath::Max(.10,Replay.WallClearance-Radius);
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST desk replay %d pawn %s inside panel Y %.2f"),
+                ReplayIndex+1,*ReplayPosition.ToString(),Panel.ImpactPoint.Y);
+            Place(ReplayPosition,FRotator(Key.Pitch,Key.Yaw,0.));
+            SetActorRotation(FRotator(0.,Replay.Facing,0.));
+            Next(EConfined::ReplaySettle);
+            break;
+        }
+        case EConfined::ReplaySettle:
+            if (Age < .75f) break;
+            Expect(IsUnderLowCover() && VisibleBody() && ClearCamera() && (ReplayIndex>=2 || !NominalArm().bBlocked) &&
+                FVector::Dist2D(Pos,Eye) > 275.,TEXT("the recorded desk replay starts with a clear third-person arm"));
+            PreviousReplayEye = Eye;
+            PreviousReplayTime = Now;
+            WorstReplayJump = WorstReplayAngle = WorstAimError = ReachAtSnap = 0.;
+            MinReplayReach = MinNominalReach = DBL_MAX;
+            ClosestSnapAngleError = DBL_MAX;
+            bReplayStable = true;
+            bNominalObstructed = bReplayCaptured = false;
+            Next(EConfined::Replay);
+            break;
+        case EConfined::Replay:
+        {
+            const FCameraReplay& Replay = Replays[ReplayIndex];
+            const auto Keys = Replay.Keys;
+            const double Jump = FVector::Dist(PreviousReplayEye,Eye);
+            const bool bTiltReplay = ReplayIndex >= 2;
+            const double FrameBudget = bTiltReplay ? 4. + 900. * (Now-PreviousReplayTime) :
+                30. + 1100. * (Now-PreviousReplayTime);
+            const FVector Heading = FRotator(0.,Aim.Yaw,0.).Vector();
+            const FVector TowardPlayer = (Pos-Eye).GetSafeNormal2D();
+            const double Angle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Heading.Dot(TowardPlayer),-1.,1.)));
+            const double Reach = FVector::Dist2D(Pos,Eye);
+            const FRotator AimError = (Aim-PC->GetControlRotation()).GetNormalized();
+            WorstAimError = FMath::Max(WorstAimError,FMath::Max3(
+                FMath::Abs(AimError.Yaw),FMath::Abs(AimError.Pitch),FMath::Abs(AimError.Roll)));
+            // Judge usable reach at the first recorded corner crossings.
+            // The later extension deep into the obstruction has less room.
+            const double SnapYaw = ReplayIndex == 0 ? -32.26 : -17.49;
+            const double SnapAngleError = FMath::Abs(FRotator::NormalizeAxis(Aim.Yaw-SnapYaw));
+            if (Age < .5f && SnapAngleError < ClosestSnapAngleError)
+            {
+                ClosestSnapAngleError = SnapAngleError;
+                ReachAtSnap = Reach;
+            }
+            const FNominalArm Nominal = NominalArm();
+            // The probe consumes part of the offset from the pawn to the
+            // panel. Require the available reach, within collision tolerance,
+            // instead of a fixed 35 cm when the desk cannot fit that much.
+            const double MinimumReach = FMath::Min(35.,FMath::Max(0.,Nominal.Reach-3.));
+            const bool bCovered = IsUnderLowCover(), bBodyVisible = VisibleBody(), bClear = ClearCamera();
+            const bool bInFrame = Angle < T.CameraFOV*.5-4., bStill = Pos.Equals(ReplayPosition,1.);
+            const bool bStable = bCovered && bBodyVisible && bClear && Jump <= FrameBudget &&
+                bInFrame && Reach >= MinimumReach && bStill;
+            if (bReplayStable && !bStable)
+                UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST desk replay %d first failed sample %.3fs yaw %.2f pitch %.2f: "
+                    "covered %d body %d clear %d still %d angle %.1f reach %.1f / %.1f (nominal %.1f) jump %.1f / %.1f eye %s"),
+                    ReplayIndex+1,Age,Aim.Yaw,VisiblePitch,bCovered,bBodyVisible,bClear,bStill,Angle,Reach,MinimumReach,
+                    Nominal.Reach,Jump,FrameBudget,*Eye.ToString());
+            WorstReplayJump = FMath::Max(WorstReplayJump,Jump);
+            WorstReplayAngle = FMath::Max(WorstReplayAngle,Angle);
+            MinReplayReach = FMath::Min(MinReplayReach,Reach);
+            MinNominalReach = FMath::Min(MinNominalReach,Nominal.Reach);
+            bReplayStable &= bStable;
+            bNominalObstructed |= Nominal.bBlocked;
+            if (bScreenshots && ReplayIndex < 2 && !bReplayCaptured && (ReplayIndex == 0
+                ? Aim.Yaw < -31. && Aim.Yaw > -38. : Age > 1.36f && Aim.Yaw < -52.5))
+            {
+                Capture(ReplayIndex == 0 ? TEXT("DeskReplayFirstSnap") : TEXT("DeskReplayTightCorner"));
+                bReplayCaptured = true;
+            }
+            PreviousReplayEye = Eye;
+            PreviousReplayTime = Now;
+
+            int32 Index = 1;
+            while (Index+1 < Keys.Num() && Age > Keys[Index].Time) ++Index;
+            const FCameraKey& A = Keys[Index-1];
+            const FCameraKey& B = Keys[Index];
+            const double Alpha = FMath::Clamp((Age-A.Time)/(B.Time-A.Time),0.f,1.f);
+            PC->SetControlRotation(FRotator(FMath::Lerp(A.Pitch,B.Pitch,Alpha),FMath::Lerp(A.Yaw,B.Yaw,Alpha),0.));
+            if (Age < Keys.Last().Time+.40f) break;
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST desk replay %d max frame shift %.1f cm player bearing %.1f degrees "
+                "blocked %d minimum reach %.1f cm (nominal %.1f cm) return reach %.1f cm, "
+                "reach at recorded snap %.1f cm within %.2f degrees, max controller aim error %.2f degrees"),
+                ReplayIndex+1,WorstReplayJump,WorstReplayAngle,bNominalObstructed,MinReplayReach,MinNominalReach,Reach,
+                ReachAtSnap,ClosestSnapAngleError,WorstAimError);
+            if (bTiltReplay)
+                Expect(bReplayStable && !Nominal.bBlocked && Reach > 275.,
+                    TEXT("tilting while still under the desk avoids a view cut and returns smoothly to a clear shoulder view"));
+            else
+            {
+                Expect(bNominalObstructed && bReplayStable && !Nominal.bBlocked && Reach > 275.,
+                    TEXT("panning across the desk corner avoids a camera snap and returns smoothly to a clear shoulder view"));
+                Expect(ClosestSnapAngleError < 2.5 && ReachAtSnap > 140.,
+                    TEXT("the camera retains a useful third-person distance at the recorded corner crossing"));
+            }
+            Expect(WorstAimError < .75,TEXT("the camera follows controller aim throughout the desk replay"));
+            Next(++ReplayIndex < UE_ARRAY_COUNT(Replays) ? EConfined::ReplaySetup : EConfined::WalkSetup);
+            break;
+        }
+        case EConfined::WalkSetup:
+            if (Age < .20f) break;
+            // 13:44:13, eastward approach along the oblique lane into the
+            // desk. Reverse that lane with the same look to isolate exit.
+            Place({-2158.342,-784.229,98.15},FRotator(-21.19,-23.56,0.));
+            DeskWalk = {};
+            Next(EConfined::WalkIn);
+            break;
+        case EConfined::WalkIn:
+        {
+            if (Age < .45f) break;
+            if (DeskWalk.Eye.IsNearlyZero())
+            {
+                DeskWalk.Eye = Eye;
+                DeskWalk.Pawn = Pos;
+                Expect(bCrouchedStance && !IsUnderLowCover() && ClearCamera() && VisibleBody(),
+                    TEXT("the recorded desk approach starts outside cover"));
+            }
+            SampleDeskWalk();
+            DeskWalk.bEntered |= IsUnderLowCover() && GetVelocity().X > 80.;
+            if (Pos.X < -1984.)
+            {
+                const FVector Forward = FRotator(0.,PC->GetControlRotation().Yaw,0.).Vector();
+                const FVector Approach = Pos.X < -2090. ?
+                    (FVector(-2084.329,-835.859,98.15)-Pos).GetSafeNormal2D() : Forward;
+                Send(EKeys::Gamepad_LeftY,Approach.Dot(Forward));
+                Send(EKeys::Gamepad_LeftX,Approach.Dot(FVector::CrossProduct(FVector::UpVector,Forward)));
+                break;
+            }
+            Send(EKeys::Gamepad_LeftX,0.f);
+            Send(EKeys::Gamepad_LeftY,0.f);
+            Expect(DeskWalk.bEntered && IsUnderLowCover() && DeskWalk.bContinuous,
+                TEXT("the third-person view eases smoothly as the player walks into the desk"));
+            Next(EConfined::WalkHold);
+            break;
+        }
+        case EConfined::WalkHold:
+            SampleDeskWalk();
+            DeskWalk.bHeld &= IsUnderLowCover();
+            if (Age < .55f) break;
+            if (DeskWalk.HoldOffset.IsNearlyZero()) DeskWalk.HoldOffset = Eye-Pos;
+            DeskWalk.WorstHoldDrift = FMath::Max(DeskWalk.WorstHoldDrift,
+                FVector::Dist(DeskWalk.HoldOffset,Eye-Pos));
+            if (Age < 1.f) break;
+            Expect(DeskWalk.bHeld && DeskWalk.bContinuous && DeskWalk.WorstHoldDrift < 2.,
+                TEXT("the desk camera stays stable while the player holds still under cover"));
+            Send(EKeys::S,1.f,IE_Pressed);
+            Next(EConfined::WalkOut);
+            break;
+        case EConfined::WalkOut:
+            SampleDeskWalk();
+            DeskWalk.bExited |= !IsUnderLowCover() && GetVelocity().X < -80.;
+            if (Pos.X > -2150.) break;
+            Send(EKeys::S,0.f,IE_Released);
+            Next(EConfined::WalkClear);
+            break;
+        case EConfined::WalkClear:
+            SampleDeskWalk();
+            if (Age < .55f) break;
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST desk walk max relative shift %.1f cm hold drift %.1f cm"),
+                DeskWalk.WorstShift,DeskWalk.WorstHoldDrift);
+            Expect(DeskWalk.bExited && DeskWalk.bContinuous && !IsUnderLowCover() &&
+                FVector::Dist2D(Pos,Eye) > 140. && VisibleBody() && ClearCamera(),
+                TEXT("backing out restores third-person distance smoothly without a view cut"));
+            Next(EConfined::Done);
+            break;
+        case EConfined::Done:
+            if (Age < .15f) break;
+            Finish();
+            break;
+        }
+        return;
+    }
 
     const double FullStep = 78. * GetWorld()->GetDeltaSeconds();
     if (Frame >= 5 && Frame <= 220)
@@ -161,9 +632,7 @@ void AOrcenFighter::RunCameraTest()
         break;
     case 378:
         CheckStop(0.,TEXT("level camera clears the gallery rail behind the player"));
-        UE_LOG(LogTemp, Display, TEXT("ORCEN_CAMERA_TEST %s (%d failures)"), Failures ? TEXT("FAILED") : TEXT("PASS"), Failures);
-        FPlatformMisc::RequestExitWithStatus(false, Failures ? 1 : 0);
-        return;
+        break;
     default: break;
     }
     LastPitch = Pitch;

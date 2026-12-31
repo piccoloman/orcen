@@ -4,6 +4,7 @@
 #include "OrcenArena.h"
 #include "OrcenRecorder.h"
 #include "OrcenSearchCoverage.h"
+#include "OrcenVision.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -146,13 +147,11 @@ void AOrcenFighter::RunCasterTest()
     }
     if (!Heavy->InvestigatedBodies.Contains(Caster)) return;
     const FVector Watcher = Heavy->GetActorLocation(), Delta = Body-Watcher;
-    const auto& T = OrcenTuning();
-    const bool InView = Delta.Size2D()<=T.SightDistance &&
-        Heavy->GetActorForwardVector().Dot(Delta.GetSafeNormal2D())>=FMath::Cos(FMath::DegreesToRadians(T.SightAngle*.5));
+    const bool InView = OrcenVision::Evaluate(Heavy->GetActorForwardVector(),Delta).Rate > 0.f;
     const bool Clear = !World->LineTraceTestByChannel(Watcher+FVector(0,0,50),Body-FVector(0,0,70),
         ECC_Visibility,OrcenCoverage::SightQuery(World));
     UE_LOG(LogTemp,Display,TEXT("Caster discovery %.3fs heavy %s, gap %.1f cm, view %d clear %d"),
-        Now,*Watcher.ToString(),Delta.Size2D(),InView,Clear);
+        Now,*Watcher.ToString(),Delta.Size(),InView,Clear);
     if (!InView || !Clear || PatrolTravel<300. || !Heavy->IsBodySearch() ||
         !Heavy->IsSearchLeader() || !Heavy->LastKnown.Equals(Body,1.))
         return Finish(false,TEXT("expected a clear direct sighting on the return patrol"));

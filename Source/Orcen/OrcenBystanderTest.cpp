@@ -3,6 +3,7 @@
 #if !UE_BUILD_SHIPPING
 #include "OrcenArena.h"
 #include "OrcenGameMode.h"
+#include "OrcenVision.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -61,6 +62,11 @@ void AOrcenFighter::RunBystanderTest()
         return !Pawn->bAlerted && !Pawn->bHasContact && !Pawn->bSearching &&
             !Pawn->IsCalling() && !Pawn->SearchPartyId();
     };
+    auto InView = [this](const AOrcenFighter* Observer)
+    {
+        return OrcenVision::Evaluate(Observer->GetActorForwardVector(),GetActorLocation()-Observer->GetActorLocation()).Rate > 0.f &&
+            Observer->HasSight(this);
+    };
     if (const auto* Game = GetWorld()->GetAuthGameMode<AOrcenGameMode>())
     {
         const auto DefaultCivilians = Game->DefaultBystanderRoster();
@@ -104,7 +110,13 @@ void AOrcenFighter::RunBystanderTest()
             const FVector LadderMouth = OrcenGallery::LadderTop();
             const FVector PatrolAtLadder = LadderMouth+FVector(-110.,-160.,0.);
             const FVector LadderAttacker = PatrolAtLadder+FVector(0.,95.,0.);
-            if (UpperSentry) Place(UpperSentry,PatrolAtLadder,PatrolAtLadder-FVector(0.,100.,0.));
+            if (UpperSentry)
+            {
+                // The first demonstration can alert the distant west
+                // sentry, whose relay reaches this independent fixture.
+                UpperSentry->LeaveSearch();
+                Place(UpperSentry,PatrolAtLadder,PatrolAtLadder-FVector(0.,100.,0.));
+            }
             const bool bAboveLadder = LadderObserver && OrcenGallery::Contains(LadderObserver->GetActorLocation()) &&
                 FVector::Dist2D(LadderObserver->GetActorLocation(),LadderMouth) < 400.;
             Check(bAboveLadder && ObserveKill(LadderObserver,UpperSentry,LadderAttacker,true),
@@ -127,7 +139,7 @@ void AOrcenFighter::RunBystanderTest()
         TEXT("the roster creates three distinct civilians and leaves priests among the guards"));
     GetCharacterMovement()->Velocity = FVector(150.,0.,0.);
     for (auto* Civilian : {Criminal,Witness,Collaborator}) Civilian->UpdateBystander(1.f,this);
-    Check(Criminal->HasSight(this) && Witness->HasSight(this) && Collaborator->HasSight(this) &&
+    Check(InView(Criminal) && InView(Witness) && InView(Collaborator) &&
         Quiet(Criminal) && Quiet(Witness) && Quiet(Collaborator) && Quiet(Guard) && Quiet(Cleric),
         TEXT("all three ignore ordinary visible movement while the abbey is quiet"));
     Guard->Alert(this);
@@ -159,6 +171,19 @@ void AOrcenFighter::RunBystanderTest()
         !Criminal->SearchPartyId() && Quiet(Guard) && Quiet(Cleric),
         TEXT("the struck criminal retaliates without bringing guards or priests into the fight"));
     Criminal->SetAction(EOrcenAction::Idle);
+    const FVector RearFootfall = HiddenVictim+FVector(110.,0.,0.);
+    Place(this,RearFootfall,HiddenVictim);
+    GetCharacterMovement()->Velocity = FVector(-450.,0.,0.);
+    Criminal->UpdateBystander(.02f,this);
+    Check(Criminal->IsBystanderRetaliating() && Criminal->HasSight(this) && !Criminal->bHasContact &&
+        Criminal->LastSeenLocation().Equals(HiddenAttacker,1.) && !Criminal->IsWindup() &&
+        !Criminal->IsCalling() && !Criminal->SearchPartyId(),
+        TEXT("a criminal in retaliation cannot track or attack from an audible rear step alone"));
+    for (int32 I=0; I<24 && !Criminal->IsWindup(); ++I) Criminal->UpdateBystander(.02f,this);
+    Check(Criminal->bHasContact && Criminal->LastSeenLocation().Equals(RearFootfall,1.) &&
+        Criminal->GetActorForwardVector().X>.85 && Criminal->IsWindup() && !Criminal->IsCalling() && Quiet(Guard) && Quiet(Cleric),
+        TEXT("once facing the attacker the criminal resumes the fight without calling for help"));
+    Criminal->SetAction(EOrcenAction::Idle);
     Criminal->ConsumeMovementInputVector();
     Criminal->Home = HiddenVictim+FVector(175.,0.,0.);
     Place(this,Away,Victim);
@@ -184,11 +209,168 @@ void AOrcenFighter::RunBystanderTest()
         Civilian->UpdateBystander(.1f,this);
         TurnedAway->UpdateBystander(.1f,this);
         Check(Criminal->HP<Health && (Role==7 ? Criminal->IsAlive() : !Criminal->IsAlive()) &&
-            Civilian->HasSight(this) && Civilian->IsCalling() && Quiet(TurnedAway) &&
+            InView(Civilian) && Civilian->IsCalling() && !InView(TurnedAway) && Quiet(TurnedAway) &&
             Guard->bAlerted && !Guard->bHasContact && !Guard->bRecognizedPlayer &&
             Guard->LastSeenLocation().Equals(GetActorLocation(),1.) && !Civilian->SearchPartyId(),
             Role==7 ? TEXT("a visible assault makes the witness shout a secondhand alert") :
                 TEXT("a visible killing makes the collaborator report without identifying the attacker to the guard"));
+    }
+
+    for (bool bLethal : {false,true})
+    {
+        Clear();
+        TGuardValue<float> CallRange(OrcenTuning().AlertRadius,320.f);
+        const FVector First(-1110.,520.,98.15), Struck(-1000.,520.,98.15);
+        const FVector GuardPost(-1060.,390.,98.15), Reappeared(-1000.,270.,98.15);
+        const FVector WitnessPost = BehindPier+FVector(0.,240.,0.);
+        const FVector QuietPost = BehindPier+FVector(0.,-120.,0.);
+        Guard = Spawn(1,GuardPost,Away);
+        Criminal = Spawn(6,Struck,First);
+        Witness = Spawn(7,WitnessPost,First);
+        Collaborator = Spawn(8,BehindPier,First);
+        auto* Unprovoked = Spawn(8,QuietPost,QuietPost+FVector(100.,0.,0.));
+        auto* OtherCriminal = Spawn(6,WitnessPost+FVector(0.,105.,0.),First);
+        if (bLethal) Criminal->HP = OrcenTuning().KnifeDamage;
+        const float Health = Criminal->HP;
+        AttackFrom(First,Criminal);
+        Check(Criminal->HP < Health && Criminal->IsAlive()!=bLethal && Witness->IsCalling() &&
+            Collaborator->IsCalling() && Guard->ReportSourceId()==Collaborator->GuardId && Guard->IsListening() &&
+            Guard->LastSeenLocation().Equals(First,1.) && !Collaborator->IsBystanderSeekingHelp() && Quiet(Unprovoked),
+            bLethal ? TEXT("the guard acknowledges the collaborator's report of a killing") :
+                TEXT("the guard acknowledges the collaborator's report of an assault"));
+        Guard->AdvanceChaseCall(OrcenTuning().ChaseReaction+.05f);
+        const uint64 PriorSighting = Guard->Sighting;
+        const uint64 WitnessSighting = Witness->Sighting;
+        const FVector WitnessReport = Witness->LastSeenLocation();
+        Collaborator->UpdateBystander(OrcenTuning().ChaseReaction+.05f,this);
+        Witness->UpdateBystander(OrcenTuning().ChaseReaction+.05f,this);
+        Check(Collaborator->HasSight(this) && !Collaborator->IsCalling() && Guard->Sighting==PriorSighting,
+            TEXT("continuous sight of the assailant does not repeat the shout"));
+
+        Place(this,HiddenAttacker,HiddenVictim);
+        Place(Guard,Away,Away-FVector(100.,0.,0.));
+        Guard->UpdateEnemy(OrcenTuning().ChaseCallInterval+.5f,this);
+        Place(Collaborator,BehindPier,HiddenAttacker);
+        Collaborator->UpdateBystander(1.f,this);
+        Check(!Collaborator->HasSight(this) && !Collaborator->IsCalling() && !Collaborator->IsBystanderSeekingHelp() &&
+            Guard->Sighting==PriorSighting && Collaborator->LastSeenLocation().Equals(First,1.),
+            TEXT("the pier hides the assailant and nobody reports a position they cannot see"));
+
+        Place(this,Reappeared,Struck);
+        Place(Collaborator,BehindPier,Reappeared);
+        Place(Unprovoked,QuietPost,Reappeared);
+        Place(Witness,WitnessPost,Reappeared);
+        Place(OtherCriminal,OtherCriminal->GetActorLocation(),Reappeared);
+        for (auto* Civilian : {Collaborator,Unprovoked,Witness,OtherCriminal}) Civilian->UpdateBystander(.12f,this);
+        Check(Collaborator->HasSight(this) && Collaborator->IsCalling() && Collaborator->IsBystanderSeekingHelp() &&
+            Collaborator->LastSeenLocation().Equals(Reappeared,1.) && !Collaborator->GetPendingMovementInputVector().IsNearlyZero() &&
+            Guard->Sighting==PriorSighting && Quiet(Unprovoked) && Quiet(OtherCriminal) &&
+            Witness->bRecognizedPlayer && Witness->bHasContact && !Witness->IsCalling() && !Witness->IsBystanderSeekingHelp() &&
+            !Witness->SearchPartyId() && Witness->Sighting==WitnessSighting && Witness->LastSeenLocation().Equals(WitnessReport,1.),
+            TEXT("only the informed collaborator shouts at the new sighting and runs toward the post"));
+
+        Place(Guard,GuardPost,Away);
+        Collaborator->ConsumeMovementInputVector();
+        Collaborator->UpdateBystander(.05f,this);
+        Guard->AdvanceChaseCall(OrcenTuning().ChaseReaction+.05f);
+        const uint64 NewSighting = Guard->Sighting;
+        Check(NewSighting>PriorSighting && Guard->ReportSourceId()==Collaborator->GuardId &&
+            Guard->LastSeenLocation().Equals(Reappeared,1.) && !Guard->bHasContact && !Collaborator->IsBystanderSeekingHelp() &&
+            Collaborator->GetPendingMovementInputVector().IsNearlyZero(),
+            TEXT("a reachable guard acknowledges the fresh location and the collaborator stops seeking help"));
+        Place(this,Reappeared-FVector(130.,0.,0.),Struck);
+        for (int32 I=0; I<8; ++I) Collaborator->UpdateBystander(.1f,this);
+        Check(Collaborator->HasSight(this) && !Collaborator->IsCalling() && !Collaborator->IsBystanderSeekingHelp() &&
+            Guard->Sighting==NewSighting && Guard->LastSeenLocation().Equals(Reappeared,1.),
+            TEXT("continuing to see the moving assailant does not send repeated alerts"));
+    }
+
+    Clear();
+    {
+        // 11:36:49, 14.7–15.5 s. The collaborator sees a killing on the
+        // west gallery, heads for help, and is overtaken from behind.
+        TGuardValue<float> CallRange(OrcenTuning().AlertRadius,260.f);
+        const FVector AtKill(-2310.,-415.,518.15), Attacker(-2165.72,-409.383,518.15);
+        const FVector Struck(-2143.737,-484.229,518.15), Running(-2270.328,-615.919,518.15);
+        const FVector Ahead = FRotator(0.,-78.83,0.).Vector();
+        const FVector Post = Running+Ahead*600.;
+        Guard = Spawn(1,Post,Post+Ahead);
+        auto* Sentry = Spawn(1,Struck,Attacker);
+        // The dead sentry was on patrol. Its assigned post is farther
+        // south on the gallery, rather than back at the murder scene.
+        Sentry->Home = Sentry->PatrolEnd = Post;
+        Sentry->HP = OrcenTuning().KnifeDamage;
+        Collaborator = Spawn(8,AtKill,AtKill+FRotator(0.,12.,0.).Vector());
+        AttackFrom(Attacker,Sentry);
+        const FVector Report = Collaborator->LastSeenLocation();
+        const uint64 ReportSerial = Collaborator->Sighting;
+        Check(!Sentry->IsAlive() && Collaborator->IsBystanderSeekingHelp() && Report.Equals(Attacker,1.) && Quiet(Guard),
+            TEXT("the recorded gallery killing sends the collaborator toward a post without reaching a listener yet"));
+
+        const FVector Rear = Running-Ahead*105.;
+        Place(Collaborator,Running,Post);
+        Place(this,Running-Ahead*(OrcenVision::MaxRange()+400.),Running);
+        Collaborator->UpdateBystander(.7f,this);
+        Place(this,Rear,Running);
+        GetCharacterMovement()->Velocity = Ahead*450.;
+        const bool bBlockedBeforeUpdate = !CanAmbush(Collaborator) && GetStealthTarget()!=Collaborator;
+        const FVector Facing = Collaborator->GetActorForwardVector();
+        Collaborator->ConsumeMovementInputVector();
+        Collaborator->UpdateBystander(.05f,this);
+        Check(bBlockedBeforeUpdate && !CanAmbush(Collaborator) && GetStealthTarget()!=Collaborator &&
+            Collaborator->IsBystanderSeekingHelp() && Collaborator->GetActorForwardVector().Dot(Facing)>.99 &&
+            Collaborator->GetPendingMovementInputVector().Dot(Ahead)>.8 && !Collaborator->IsCalling() &&
+            Collaborator->LastSeenLocation().Equals(Report,1.) && Collaborator->Sighting==ReportSerial && Quiet(Guard),
+            TEXT("a loud rear approach prevents a grab but the runner keeps heading for help without turning or updating the report"));
+
+        const FVector Passed = Running+Ahead*165.;
+        Place(this,Passed,Post);
+        GetCharacterMovement()->Velocity = Ahead*450.;
+        Collaborator->UpdateBystander(.15f,this);
+        bool bHeadOnly = false;
+        const bool bVisible = Collaborator->HasSight(this,false,&bHeadOnly) && !bHeadOnly;
+        UE_LOG(LogTemp,Display,TEXT("Bystander gallery pass sight %d facing %.2f seeking %d report %s expected %s serial %llu / %llu"),
+            bVisible,Collaborator->GetActorForwardVector().Dot(Ahead),Collaborator->IsBystanderSeekingHelp(),
+            *Collaborator->LastSeenLocation().ToString(),*Passed.ToString(),Collaborator->Sighting,ReportSerial);
+        Check(bVisible && Collaborator->LastSeenLocation().Equals(Passed,1.) &&
+            Collaborator->Sighting>ReportSerial && Collaborator->IsBystanderSeekingHelp(),
+            TEXT("the runner updates the report when the assailant passes into view"));
+
+        Place(this,Rear,Running);
+        SetCrouchedStance(true);
+        GetCharacterMovement()->Velocity = Ahead*OrcenTuning().CrouchSpeed;
+        Collaborator->UpdateBystander(.05f,this);
+        const bool bRemembered = GetStealthTarget()!=Collaborator;
+        GetCharacterMovement()->StopMovementImmediately();
+        for (int32 I=0; I<9; ++I) Collaborator->UpdateBystander(.1f,this);
+        const bool bAvailable = Collaborator->IsBystanderSeekingHelp() && GetStealthTarget()==Collaborator;
+        Attack();
+        Check(bRemembered && bAvailable && Collaborator->IsHeld() && Action==EOrcenAction::Stealth,
+            TEXT("after the brief threat memory expires, a quiet rear approach can grab the collaborator while they still seek help"));
+        CancelTakedown();
+    }
+
+    Clear();
+    {
+        Witness = Spawn(7,Observer,Player);
+        const FVector Forward = Witness->GetActorForwardVector();
+        const FVector Rear = Observer-Forward*105.;
+        Place(this,Rear,Observer);
+        GetCharacterMovement()->Velocity = Forward*450.;
+        Witness->UpdateBystander(.05f,this);
+        Check(Quiet(Witness) && CanAmbush(Witness),TEXT("a neutral witness ignores an ordinary footfall behind them"));
+        Criminal = Spawn(6,Victim,Player);
+        AttackFrom(Player,Criminal);
+        const FVector Report = Witness->LastSeenLocation();
+        const uint64 ReportSerial = Witness->Sighting;
+        Check(Witness->IsCalling() && Report.Equals(Player,1.),TEXT("the witness first sees and reports an assault"));
+        Place(this,Rear,Observer);
+        GetCharacterMovement()->Velocity = Forward*450.;
+        Witness->UpdateBystander(OrcenTuning().ChaseReaction+.05f,this);
+        Check(!CanAmbush(Witness) && Witness->GetActorForwardVector().Dot(Forward)>.99 && !Witness->IsCalling() &&
+            !Witness->IsBystanderFleeing() && !Witness->IsBystanderSeekingHelp() &&
+            Witness->LastSeenLocation().Equals(Report,1.) && Witness->Sighting==ReportSerial,
+            TEXT("a witness who saw violence hears the same rear footfall without reporting it or abandoning their post"));
     }
 
     for (int32 Role : {7,8})

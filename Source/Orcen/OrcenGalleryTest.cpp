@@ -5,11 +5,14 @@
 #include "OrcenVisuals.h"
 #include "OrcenRecorder.h"
 #include "OrcenSearchCoverage.h"
+#include "OrcenVision.h"
 #include "Components/BoxComponent.h"
+#include "Components/PoseableMeshComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInput.h"
 #include "HAL/FileManager.h"
 #include "InputKeyEventArgs.h"
 #include "Misc/Paths.h"
@@ -44,6 +47,122 @@ void AOrcenFighter::RunGalleryTest()
     };
     if (Frame == 8)
     {
+        // 09:50:47, 7.04 s. Sentry II recognized the motionless player on
+        // the west rungs from 3.05 m away, before a pull-over or strike.
+        {
+            auto* Sentry = G[6];
+            const FTransform Post = Sentry->GetActorTransform();
+            const FVector Distant(-2155.,.315,DeckZ+GalleryStandOffset);
+            SetActorLocationAndRotation(LadderFoot(),FRotator(0.,180.,0.));
+            GetCharacterMovement()->StopMovementImmediately();
+            GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+            Settle(true);
+            const bool bMounted = TryClimb(-FVector::ForwardVector) && IsOnLadder();
+            Check(bMounted,TEXT("mount the west ladder for the captured concealment check"));
+            if (bMounted)
+            {
+                auto Hold = [&](float Phase, double Z)
+                {
+                    bLadderMounting = false;
+                    LadderPhase = Phase;
+                    LadderMotion = 0.f;
+                    SetActorLocation({RungX,LadderY,Z});
+                    Settle(true);
+                };
+                auto LookFrom = [&](FVector From)
+                {
+                    Sentry->SetActorLocationAndRotation(From,(GetActorLocation()-From).GetSafeNormal2D().Rotation());
+                };
+                const auto* Body = FindComponentByClass<UPoseableMeshComponent>();
+                auto CheckGrip = [&](double LowerBar, double UpperBar, const TCHAR* Reason)
+                {
+                    const FVector Left = Body ? Body->GetSocketLocation(TEXT("hand_l")) : FVector::ZeroVector;
+                    const FVector Right = Body ? Body->GetSocketLocation(TEXT("hand_r")) : FVector::ZeroVector;
+                    // The brass instance is 8 x 95 x 7 cm, with its front face
+                    // at LadderFace. The wrist joint sits just out from the palm.
+                    auto AtBar = [](FVector Wrist, double BarZ)
+                    {
+                        return Wrist.X >= LadderFace-4. && Wrist.X <= LadderFace+16. &&
+                            FMath::Abs(Wrist.Y-LadderY) <= 47.5 && FMath::Abs(Wrist.Z-BarZ) <= 9.;
+                    };
+                    const double Crown = Body ? Body->GetSocketLocation(TEXT("head")).Z+17. : 0.;
+                    UE_LOG(LogTemp,Display,TEXT("Ladder grip %.4f on bars %.0f / %.0f cm left %s right %s crown %.2f cm"),
+                        LadderProgress(),LowerBar,UpperBar,*Left.ToString(),*Right.ToString(),Crown);
+                    const bool bGripping = (AtBar(Left,LowerBar) && AtBar(Right,UpperBar)) ||
+                        (AtBar(Left,UpperBar) && AtBar(Right,LowerBar));
+                    Check(Body && bGripping && Left.Y > LadderY && Right.Y < LadderY && Crown <= DeckZ,Reason);
+                };
+                const float LowerHold = .50f;
+                Hold(LowerHold,GalleryStandOffset+(DeckZ+LipClearance)*(LowerHold-.1)/.74);
+                CheckGrip(DeckZ-RungSpacing,DeckZ-RungSpacing,TEXT("one rung down, both wrists can hold the penultimate bar"));
+                Hold(.5446f,354.118);
+                LookFrom(Distant);
+                {
+                    TGuardValue<float> Solo(OrcenTuning().AlertRadius,0.f);
+                    Sentry->UpdateEnemy(2.f*OrcenTuning().DetectTime+.05f,this);
+                }
+                Check(!Sentry->HasSight(this) && !Sentry->bHasContact && !Sentry->bRecognizedPlayer && Sentry->Awareness==0.f,
+                    TEXT("a crouched hold gives the recorded distant sentry neither sight nor suspicion"));
+                Settle(false);
+                Check(Sentry->HasSight(this),TEXT("standing on the same rung exposes the player from the recorded position"));
+                Settle(true);
+                LookFrom(LadderTop()-FVector(80.,0.,0.));
+                Check(Sentry->HasSight(this),TEXT("a sentry close enough to look down the opening sees the crouched climber"));
+                LookFrom(LadderFoot()+FVector(260.,0.,0.));
+                Check(Sentry->HasSight(this),TEXT("the crouched rung hold stays visible from the unobstructed floor below"));
+                Sentry->SetActorLocation(LadderFoot());
+                FOrcenClimb Up;
+                const bool bJoined = Sentry->FindGalleryMove(LadderFoot(),-FVector::ForwardVector,Up);
+                if (bJoined)
+                {
+                    Sentry->CommitClimb(Up);
+                    Sentry->AdvanceLadder(.8f);
+                }
+                Check(bJoined && Sentry->IsOnLadder() && Sentry->LadderProgress()>=.15f && Sentry->HasSight(this),
+                    TEXT("two climbers can see each other on the same rungs"));
+                Sentry->SetAction(EOrcenAction::Idle);
+                Sentry->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+
+                Hold(.5838f,376.67);
+                CheckGrip(DeckZ-RungSpacing,DeckZ,TEXT("at the middle pause the wrists rest on adjacent bars"));
+                Hold(.6241f,399.85);
+                LookFrom(Distant);
+                CheckGrip(DeckZ,DeckZ,TEXT("at the recorded pause both wrists grip the top bar and the crown stays below the deck"));
+                Check(!Sentry->HasSight(this),TEXT("the top-bar hold at the recorded pause stays concealed"));
+                const float UpperGrip = .68f;
+                Hold(UpperGrip,GalleryStandOffset+(DeckZ+LipClearance)*(UpperGrip-.1)/.74);
+                LookFrom(Distant);
+                CheckGrip(DeckZ,DeckZ,TEXT("both wrists stay on the top bar through the last upper grip without lifting the crown"));
+                Check(!Sentry->HasSight(this),TEXT("the last upper grip stays concealed before dismount or strike"));
+                LookFrom(LadderTop());
+                BeginLadderAttack();
+                LookFrom(Distant);
+                Check(IsLadderAttacking() && bCrouchedStance && Sentry->HasSight(this),
+                    TEXT("beginning a ladder strike exposes the player before the impact"));
+                if (IsLadderAttacking()) AdvanceLadderFight(1.f);
+
+                auto* PC = CastChecked<APlayerController>(GetController());
+                auto Drive = [PC](float Axis)
+                {
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_LeftY,IE_Axis,Axis,1));
+                    // These two inputs are synthetic and run within one world tick.
+                    PC->PlayerInput->ProcessInputStack({},.02f,false);
+                };
+                Drive(1.f);
+                AdvanceLadder(.02f);
+                Drive(0.f);
+                Check(IsOnLadder() && LadderExit>0 && bCrouchedStance && Sentry->HasSight(this),
+                    TEXT("committing to the upper dismount exposes the player before reaching the deck"));
+            }
+            Sentry->LeaveSearch();
+            Sentry->Awareness = 0.f;
+            Sentry->bRecognizedPlayer = false;
+            Sentry->ConsumeMovementInputVector();
+            Sentry->SetActorTransform(Post);
+            SetAction(EOrcenAction::Idle);
+            GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+            Settle(false);
+        }
         // 21:20:45, 19.13–19.53 s. Acolyte II on the south gallery
         // glimpsed the moving player's crown across two solid rail spans.
         if (auto* Patrol = G[5])
@@ -308,13 +427,22 @@ void AOrcenFighter::RunGalleryTest()
             // 22:40:52, encounter two. The caster used to walk out of sight
             // trying to close to flat-ground range, then climb into the knife.
             const FVector WestGate(-711.581,-121.723,98.15), Landing(-2108.952,LadderY,518.15);
-            auto CastUp=[&](FVector From, bool bDuck)
+            auto CastUp=[&](FVector From, bool bDuck, bool bLong = false)
             {
                 Caster->SetActorLocationAndRotation(From,(GetActorLocation()-From).GetSafeNormal2D().Rotation());
                 Caster->InitializeEnemy(4,FVector::ZeroVector);
                 Caster->SetAction(EOrcenAction::Idle);
                 Caster->ConsumeMovementInputVector();
-                Caster->UpdateEnemy(.55f,this);
+                const float Observation=OrcenTuning().DetectTime+.05f;
+                Caster->UpdateEnemy(Observation,this);
+                bool bAcquiredAtLongRate = true;
+                if (bLong)
+                {
+                    const auto View=OrcenVision::Evaluate(Caster->GetActorForwardVector(),GetActorLocation()-From);
+                    bAcquiredAtLongRate = View.Rate>0.f && !View.bFocused && !Caster->bHasContact &&
+                        Caster->Awareness>0.f && !Caster->IsWindup() && Caster->GetPendingMovementInputVector().IsNearlyZero();
+                    if (bAcquiredAtLongRate) Caster->UpdateEnemy(Observation/View.Rate-Observation,this);
+                }
                 const bool bHeldGround=Caster->IsWindup() && Caster->GetPendingMovementInputVector().IsNearlyZero();
                 const float Dt=GetWorld()->GetDeltaSeconds();
                 for (float T=0.f; T<2.f && Caster->IsWindup(); T+=Dt)
@@ -327,15 +455,15 @@ void AOrcenFighter::RunGalleryTest()
                 const bool bUpward=Caster->BoltTime>0.f && Caster->BoltVelocity.Z>0.;
                 for (float T=0.f; T<2.3f && Caster->BoltTime>0.f; T+=Dt) Caster->StepMagic(Dt);
                 Caster->EndSearch();
-                return bHeldGround && bUpward && Caster->BoltTime<=0.f;
+                return bAcquiredAtLongRate && bHeldGround && bUpward && Caster->BoltTime<=0.f;
             };
             SetActorLocation({-2200.,LadderY,518.15});
             Check(CastUp({-1475.,LadderY,98.15},true) && bCrouchedStance && HP==MaxHP,
                 TEXT("ducking during the final tell evades the committed high shot through the west opening"));
             SetActorLocation(Landing);
             Settle(false);
-            Check(CastUp(WestGate,false) && HP==MaxHP-OrcenTuning().Enemies[3].Damage,
-                TEXT("caster holds the clear 14 m angle and hits the standing player through the west opening"));
+            Check(CastUp(WestGate,false,true) && HP==MaxHP-OrcenTuning().Enemies[3].Damage,
+                TEXT("caster recognizes at the long vision rate and hits through the west opening without moving"));
 
             SetAction(EOrcenAction::Idle);
             HP=MaxHP;
@@ -493,7 +621,7 @@ void AOrcenFighter::RunGalleryTest()
             float Stall = 0.f;
         };
         static FPass Pass[8];
-        static bool bShared, bSafe, bDirect;
+        static bool bShared, bSafe, bDirect, bCheckedMouth;
         static double Closest;
         if (StartTime < 0.f)
         {
@@ -525,7 +653,7 @@ void AOrcenFighter::RunGalleryTest()
             for (int32 Id : Squad) G[Id]->Alert(this);
             StartTime = Now;
             Closest = 1000.;
-            bShared = false;
+            bShared = bCheckedMouth = false;
             bSafe = bDirect = true;
             return;
         }
@@ -538,6 +666,7 @@ void AOrcenFighter::RunGalleryTest()
             Gap.Z = FMath::Max(0.,FMath::Abs(Gap.Z)-114.);
             return Gap.Size();
         };
+        const FVector ExitMouth(RungX,LadderY,GalleryStandOffset+(bUp ? DeckZ+LipClearance : 0.));
         int32 Mounted = 0, Landed = 0;
         for (int32 Id : Squad)
         {
@@ -553,11 +682,18 @@ void AOrcenFighter::RunGalleryTest()
                 P.bRungs |= Pos.Z > 220. && Pos.Z < 400.;
                 P.Stall = F->LadderBlocked() ? P.Stall + GetWorld()->GetDeltaSeconds() : 0.f;
                 bSafe &= P.Stall < 1.f && F->Traversal() == (bUp ? EOrcenTraversal::LadderUp : EOrcenTraversal::LadderDown);
+                const bool bOccupiesExit = Clearance(Pos-ExitMouth) < 77.9;
                 for (int32 Other : Squad)
                 {
                     if (Other == Id) continue;
                     Closest = FMath::Min(Closest,Clearance(Pos-G[Other]->GetActorLocation()));
-                    if (!G[Other]->IsOnLadder()) bSafe &= !G[Other]->CanJoinLadder(bUp);
+                    // Entering from the opposite end is unsafe while this
+                    // climber's capsule actually occupies the rung mouth.
+                    if (bOccupiesExit && !G[Other]->IsOnLadder())
+                    {
+                        bCheckedMouth = true;
+                        bSafe &= !G[Other]->CanJoinLadder(bUp);
+                    }
                 }
             }
             else if (P.bRungs && FMath::Abs(Pos.Z-Exit.Z)<5.) P.bExited = true;
@@ -571,7 +707,8 @@ void AOrcenFighter::RunGalleryTest()
             if (!Pass[Id].bExited)
                 UE_LOG(LogTemp,Display,TEXT("Unfinished guard %d at %s via %s blocked %d"),Id,
                     *G[Id]->GetActorLocation().ToString(),*G[Id]->RoutePoint.ToString(),G[Id]->LadderBlocked());
-        Check(bShared && bSafe && Closest >= 77.9,TEXT("same-direction followers share clear rungs without overlap or a jam"));
+        Check(bShared && bSafe && bCheckedMouth && Closest >= 77.9,
+            TEXT("same-direction followers share clear rungs without overlap or a jam and block an occupied mouth"));
         Check(bDirect && Landed == 4,TEXT("all four pursuers take the ladder without diverting to the stairs"));
         if (Stage == 10)
         {

@@ -2,6 +2,7 @@
 #include "OrcenFighter.h"
 #include "OrcenGameMode.h"
 #include "OrcenSearchCoverage.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Containers/RingBuffer.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -82,7 +83,11 @@ namespace
         ORCEN_VALUE(ParryWindow); ORCEN_VALUE(CounterWindow); ORCEN_VALUE(CounterDamage); ORCEN_VALUE(StealthReach);
         ORCEN_VALUE(ParryTurnDegrees); ORCEN_VALUE(ParryCooldown); ORCEN_VALUE(ParryStaminaCost);
         ORCEN_VALUE(ParryHoldDrain);
-        ORCEN_VALUE(SightDistance); ORCEN_VALUE(SightAngle); ORCEN_VALUE(DetectTime);
+        ORCEN_VALUE(SightDistance); ORCEN_VALUE(SightAngle); ORCEN_VALUE(SightRate);
+        ORCEN_VALUE(LongSightDistance); ORCEN_VALUE(LongSightAngle); ORCEN_VALUE(LongSightRate);
+        ORCEN_VALUE(PeripheralSightDistance); ORCEN_VALUE(PeripheralSightAngle); ORCEN_VALUE(PeripheralSightRate);
+        ORCEN_VALUE(CloseSightDistance); ORCEN_VALUE(CloseSightAngle); ORCEN_VALUE(CloseSightRate);
+        ORCEN_VALUE(DetectTime);
         ORCEN_VALUE(SearchDetectTime); ORCEN_VALUE(HearingDistance); ORCEN_VALUE(LadderHearingDistance);
         ORCEN_VALUE(SearchTime); ORCEN_VALUE(SearchRadius); ORCEN_VALUE(BoltSpeed); ORCEN_VALUE(CameraSensitivity);
         ORCEN_VALUE(PriestHealRate); ORCEN_VALUE(PriestHealRange); ORCEN_VALUE(PriestAidRange);
@@ -141,6 +146,7 @@ namespace
                 S += FString::Printf(TEXT(",\"personal_contact\":%d,\"detection_progress\":%.4f,\"has_identified\":%d,\"fanning_out\":%d"),
                     F.bHasContact && F.IsAlive(), F.IsAlive() ? F.DetectionProgress() : 0.f,
                     F.bRecognizedPlayer, F.bFanningOut && F.IsAlive());
+                if (F.IsThreatAware()) S += TEXT(",\"threat_aware\":1");
                 if (F.SearchPartyId())
                     S += FString::Printf(TEXT(",\"party_id\":%d,\"search_leader\":%d,\"body_search\":%d"),
                         F.SearchPartyId(), IdOf(F.SearchLeader()), F.IsBodySearch());
@@ -215,8 +221,11 @@ namespace
                 S += FString::Printf(TEXT(",\"roll_cost\":%.3f,\"roll_affordable\":%d,\"roll_denied\":%d,\"roll_damage_fraction\":%.5f"),
                     F.RollCost(), bAffordable, F.RollDeniedTime > 0.f && !bAffordable, F.IncomingDamageMultiplier());
                 const FRotator View = F.GetControlRotation().GetNormalized();
+                const auto* PC = Cast<APlayerController>(F.GetController());
+                if (PC && PC->IsLocalController() && PC->PlayerCameraManager)
+                    S += FString::Printf(TEXT(",\"camera_pos\":%s"),*Vec(PC->PlayerCameraManager->GetCameraLocation()));
                 // Both axes are positive up here, before camera inversion or pitch limits.
-                if (const auto* PC = Cast<APlayerController>(F.GetController()); PC && F.IsAlive() && !bPaused)
+                if (PC && F.IsAlive() && !bPaused)
                 {
                     float MouseX, MouseY;
                     PC->GetInputMouseDelta(MouseX,MouseY);

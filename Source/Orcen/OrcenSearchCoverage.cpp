@@ -3,6 +3,7 @@
 #include "OrcenArena.h"
 #include "OrcenFighter.h"
 #include "OrcenRecorder.h"
+#include "OrcenVision.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -23,11 +24,6 @@ namespace OrcenCoverage
         int32 Stride = 73;
         while (Count > 0 && std::gcd(Stride, Count) != 1) ++Stride;
         return Stride;
-    }
-
-    float ScanTime(int32 Kind, int32 Leg)
-    {
-        return 1.40f + .15f * ((Kind + Leg) % 4);
     }
 
     // Each route surface supplies its own projection. The courtyard
@@ -129,15 +125,18 @@ namespace OrcenCoverage
         const FCollisionQueryParams& Params, double EyeHeight)
     {
         // Match HasSight's eye height and use its lower, crouching target.
-        return FVector::DistSquared2D(From, To) <= FMath::Square(OrcenTuning().SightDistance) &&
+        return FVector::DistSquared(From, To) <= FMath::Square(OrcenVision::MaxRange()) &&
             !World->LineTraceTestByChannel(From + FVector(0,0,EyeHeight), To, ECC_Visibility, Params);
     }
 }
 
 void AOrcenFighter::ResetSearchCoverage()
 {
+    const uint64 Revision = SearchCoverage.Revision + 1;
     SearchCoverage = {};
+    SearchCoverage.Revision = Revision;
     SearchCoverage.Cursor = int64(GuardId)*41;
+    SearchObservation = {};
 }
 
 void AOrcenFighter::ResizeSearchCoverage()
@@ -148,17 +147,25 @@ void AOrcenFighter::ResizeSearchCoverage()
     if (Grid.Step<=0.) return;
     // Contract only the active mask. Map indices, original contributors
     // and every guard's sampling cursor survive a later expansion.
+    bool bMaskChanged = false;
     for (int32 I=0; I<Map.Points.Num(); ++I)
     {
         const bool bInside = Grid.Area.Contains(Map.Points[I],SearchLimit);
-        if (bInside && Map.Visible[I]==Blocked) Map.Visible[I] = Map.Archived[I];
+        if (bInside && Map.Visible[I]==Blocked)
+        {
+            Map.Visible[I] = Map.Archived[I];
+            bMaskChanged = true;
+        }
         else if (!bInside && Map.Visible[I]!=Blocked)
         {
             Map.Archived[I] = Map.Visible[I];
             Map.Visible[I] = Blocked;
+            bMaskChanged = true;
         }
     }
+    if (bMaskChanged) ++Map.Revision;
     if (SearchLimit <= Map.Extent) return;
+    ++Map.Revision;
     // Bound the grid by the base sphere and any escape route, then probe
     // collision only for newly reachable samples.
     const FVector& Origin = Grid.Area.Origin;
@@ -198,6 +205,13 @@ int32 AOrcenFighter::SearchCoverageCount() const
     int32 Seen = 0;
     for (int32 Mark : Cells) Seen += Mark && Mark != OrcenCoverage::Blocked;
     return Seen;
+}
+
+int32 AOrcenFighter::SearchCoveragePass() const
+{
+    const AOrcenFighter* Lead = IsPriest() ? EscortSearchLeader() : SearchLeader();
+    const AOrcenFighter& Owner = Lead ? *Lead : *this;
+    return Owner.bFanningOut ? Owner.SearchCoverage.Pass : 0;
 }
 
 int32 AOrcenFighter::SearchCellCount() const
@@ -246,30 +260,104 @@ void AOrcenFighter::RecordSearchCoverage(float Dt)
     // Ownership follows the incident leader. The cursor and sampling clock
     // stay local so one observer never consumes another's observation budget.
     AOrcenFighter* Lead = IsPriest() ? EscortSearchLeader() : SearchLeader();
-    if (IsPriest() && !Lead) return;
+    if (IsPriest() && !Lead)
+    {
+        SearchObservation = {};
+        return;
+    }
     AOrcenFighter& Owner = Lead ? *Lead : *this;
-    TArray<int32>& Cells = Owner.SearchCoverage.Visible;
-    if (Owner.SearchCoverage.Extent<=0.f) Owner.ResizeSearchCoverage();
+    auto& Map = Owner.SearchCoverage;
+    TArray<int32>& Cells = Map.Visible;
+    if (Map.Extent<=0.f) Owner.ResizeSearchCoverage();
+    auto& Observation = SearchObservation;
+    if (Observation.Owner.Get() != &Owner || Observation.Revision != Map.Revision ||
+        GFrameCounter - Observation.LastFrame > 1 || Dt > .25f)
+    {
+        Observation.Cells.Reset();
+        Observation.Owner = &Owner;
+        Observation.Revision = Map.Revision;
+    }
+    Observation.LastFrame = GFrameCounter;
+    const bool bLive = Owner.bFanningOut && Owner.SearchSecondsLeft() > 0.f;
+    if (!bLive) Observation.Cells.Reset();
+
     SearchCoverage.NextSample -= Dt;
-    if (SearchCoverage.NextSample > 0.f) return;
-    SearchCoverage.NextSample = bScanning ? .055f : .10f;
+    const bool bSample = SearchCoverage.NextSample <= 0.f;
+    if (!bSample && Observation.Cells.IsEmpty()) return;
+    if (bSample) SearchCoverage.NextSample = bScanning ? .055f : .10f;
+    if (bSample && !Cells.Contains(0))
+    {
+        Observation.Cells.Reset();
+        if (!bLive ||
+            !Cells.ContainsByPredicate([](int32 Mark){ return Mark > 0; })) return;
+        if (!Map.CompletedFrame) Map.CompletedFrame = GFrameCounter;
+        if (*Map.CompletedFrame == GFrameCounter) return;
+        // The complete pass stays available to every observer for that
+        // frame. Clear old observations outside the current extent too so
+        // a returning helper cannot restore marks from the previous pass.
+        for (int32& Mark : Cells)
+            if (Mark != Blocked) Mark = 0;
+        for (int32& Mark : Map.Archived) Mark = 0;
+        Map.CompletedFrame.Reset();
+        Owner.ClearRecentSearchGoals();
+        OrcenRecorder::Event(TEXT("search_pass_complete"),Owner,nullptr,Map.Pass);
+        ++Map.Pass;
+        ++Map.Revision;
+        return;
+    }
+    // A party can expand after completing an inner area. New active samples
+    // need to be seen before the shared pass can roll over.
+    if (bSample) Map.CompletedFrame.Reset();
     const FVector Pos = GetActorLocation(), Forward = GetActorForwardVector();
     const double EyeHeight = bCrouchedStance ? OrcenCover::CrouchedEyeOffset : 50.;
     const auto Params = SightQuery(GetWorld());
     const FGrid Grid(Owner);
-    const double CosHalf = FMath::Cos(FMath::DegreesToRadians(.5 * OrcenTuning().SightAngle));
-    int32 Budget = 16;
-    for (int32 I = 0; I < Cells.Num() && Budget > 0; ++I)
+    bool bMarked = false;
+    auto Mark = [&](int32 Index)
+    {
+        Cells[Index] = GuardId;
+        bMarked = true;
+    };
+    const auto& T = OrcenTuning();
+    const float CrouchExposure = 2.f * FMath::Clamp(T.SearchDetectTime,.05f,FMath::Max(.10f,T.DetectTime)-.05f);
+    // Recheck these few cell rays every tick, independent of the rotating
+    // sampler. A lost view discards all progress for that observer.
+    Observation.Cells.RemoveAll([&](FOrcenSearchObservation::FCell& Cell)
+    {
+        if (!Cells.IsValidIndex(Cell.Index) || Cells[Cell.Index]) return true;
+        const FVector Point = Grid.Cell(Cell.Index);
+        const auto View = OrcenVision::Evaluate(Forward,Point-Pos,T);
+        if (View.Rate <= 0.f || !OpenView(GetWorld(),Pos,Point,Params,EyeHeight)) return true;
+        Cell.Exposure += Dt * View.Rate;
+        if (!View.bFocused && Cell.Exposure < CrouchExposure) return false;
+        Mark(Cell.Index);
+        return true;
+    });
+
+    constexpr int32 PendingLimit = 8, WeakProbeLimit = 4;
+    int32 FocusedBudget = 16, WeakBudget = WeakProbeLimit;
+    for (int32 I = 0; bSample && I < Cells.Num() && FocusedBudget > 0; ++I)
     {
         const int32 Index = SearchCoverage.Cursor % Cells.Num();
         SearchCoverage.Cursor = (Index + Owner.SearchCoverage.Stride) % Cells.Num();
         if (Cells[Index]) continue;
         const FVector Point = Grid.Cell(Index);
-        if (FVector::DistSquared2D(Pos, Point) > FMath::Square(OrcenTuning().SightDistance)) continue;
-        if (FVector::DotProduct(Forward, (Point - Pos).GetSafeNormal2D()) < CosHalf) continue;
-        --Budget;
-        if (OpenView(GetWorld(), Pos, Point, Params, EyeHeight)) Cells[Index] = GuardId;
+        const auto View = OrcenVision::Evaluate(Forward,Point-Pos,T);
+        if (View.Rate <= 0.f) continue;
+        if (View.bFocused) --FocusedBudget;
+        else
+        {
+            if (!bLive || WeakBudget <= 0 || Observation.Cells.Num() >= PendingLimit ||
+                Observation.Cells.ContainsByPredicate([Index](const auto& Cell){ return Cell.Index == Index; })) continue;
+            --WeakBudget;
+        }
+        if (OpenView(GetWorld(), Pos, Point, Params, EyeHeight))
+        {
+            if (View.bFocused) Mark(Index);
+            else Observation.Cells.Add({Index});
+        }
     }
+    if (bMarked && !Cells.Contains(0)) Map.CompletedFrame = GFrameCounter;
 }
 
 namespace OrcenCoverage
@@ -282,7 +370,6 @@ namespace OrcenCoverage
         UWorld* World;
         FCollisionQueryParams Params;
         TArray<FObserver, TInlineAllocator<6>> Observers;
-        const double CosHalf = FMath::Cos(FMath::DegreesToRadians(.5 * OrcenTuning().SightAngle));
 
         explicit FPartyView(const AOrcenFighter& Leader)
             : World(Leader.GetWorld()), Params(SightQuery(World))
@@ -300,19 +387,17 @@ namespace OrcenCoverage
             }
         }
 
-        EDebugMark Classify(int32 Recorded, const FVector& Point) const
+        EDebugMark Classify(int32 Recorded, const FVector& Point, bool bShowUnchecked = true) const
         {
             if (Recorded == Blocked) return EDebugMark::Blocked;
-            // A new point stays amber until the actual gameplay sample lands.
-            // Visible + Past therefore always equals the recorded seen count.
-            if (!Recorded) return EDebugMark::Unchecked;
+            if (!Recorded && !bShowUnchecked) return EDebugMark::Unchecked;
             for (const FObserver& Guard : Observers)
             {
-                const FVector ToCell = (Point - Guard.Position).GetSafeNormal2D();
-                if (FVector::DotProduct(Guard.Forward, ToCell) >= CosHalf &&
-                    OpenView(World, Guard.Position, Point, Params, Guard.EyeHeight)) return EDebugMark::Visible;
+                if (OrcenVision::Evaluate(Guard.Forward,Point-Guard.Position).Rate > 0.f &&
+                    OpenView(World, Guard.Position, Point, Params, Guard.EyeHeight))
+                    return Recorded ? EDebugMark::Visible : EDebugMark::UncheckedVisible;
             }
-            return EDebugMark::Past;
+            return Recorded ? EDebugMark::Past : EDebugMark::Unchecked;
         }
     };
 
@@ -347,7 +432,9 @@ namespace OrcenCoverage
         {
             if (Cells[I] == Blocked) continue;
             const FVector Point = Grid.Cell(I);
-            const EDebugMark Mark = View.Classify(Cells[I], Point);
+            // Unchecked live sight is an overlay detail. The capture counts
+            // can classify unchecked cells without tracing them.
+            const EDebugMark Mark = View.Classify(Cells[I], Point, false);
             if (Mark == EDebugMark::Visible) ++Counts.Visible;
             else if (Mark == EDebugMark::Past) ++Counts.Past;
             else
@@ -370,13 +457,142 @@ namespace OrcenCoverage
                     FMath::RoundToInt(Pixel.Y) - HalfSize, 2 * HalfSize, 2 * HalfSize);
             };
             const bool bPast = Mark == EDebugMark::Past;
-            const FColor Color = bPast ? PastColor : Mark == EDebugMark::Visible ? VisibleColor : UncheckedColor;
+            const EDebugMark DrawMark = Mark == EDebugMark::Unchecked ? View.Classify(0,Point) : Mark;
+            const FColor Color = bPast ? PastColor : Mark == EDebugMark::Visible ? VisibleColor :
+                DrawMark == EDebugMark::UncheckedVisible ? UncheckedVisibleColor : UncheckedColor;
             const float Size = bPast ? 6.f : Mark == EDebugMark::Visible ? 8.f : 10.f;
             Square(Size + (bPast ? 2.f : 4.f), Outline);
             Square(Size, FLinearColor::FromSRGBColor(Color));
             if (bPast) Square(2.f, Outline);
         }
         return Counts;
+    }
+}
+
+namespace OrcenCoverage
+{
+    constexpr int32 NearProbeCount = 8, SpreadProbeCount = 16;
+    struct FSearchProbe
+    {
+        FVector Point;
+        bool bClaimed;
+    };
+
+    struct FSearchForecast
+    {
+        uint32 Seen = 0;
+        FVector ViewHeading = FVector::ZeroVector;
+        double Rate = -1.;
+    };
+
+    double ForecastEye(UWorld* World, FVector At, FVector Ahead)
+    {
+        if (OrcenGallery::StairSide(At)) return 50.;
+        return !OrcenRoutes::Clear(World,At,At) ||
+            (!OrcenRoutes::Clear(World,At,Ahead) && OrcenRoutes::Clear(World,At,Ahead,true)) ?
+            OrcenCover::CrouchedEyeOffset : 50.;
+    }
+
+    void TrimArrival(TArray<FVector>& Path)
+    {
+        // Walking stops at the arrival threshold, so the destination does
+        // not automatically grant a view from the other side of a lip.
+        double Left = ArrivalDistance-3.;
+        while (Path.Num() > 1)
+        {
+            const FVector Start = Path[Path.Num()-2];
+            const FVector End = Path.Last();
+            const double Span = FVector::Dist(Start,End);
+            if (Span > Left)
+            {
+                Path.Last() = FMath::Lerp(Start,End,1.-Left/Span);
+                return;
+            }
+            Left -= Span;
+            Path.Pop();
+        }
+    }
+
+    FSearchForecast ForecastView(UWorld* World, TConstArrayView<FVector> Path, TConstArrayView<FSearchProbe> Probes,
+        const FCollisionQueryParams& Params, FVector Forward, double WalkTime, double TimeLeft, float TurnRate,
+        double PlanCost)
+    {
+        FSearchForecast Opt;
+        if (Path.IsEmpty() || Probes.IsEmpty()) return Opt;
+        const double Range2 = FMath::Square(OrcenVision::MaxFocusedRange());
+        const double TurnSpeed = FMath::Max(90.,double(TurnRate));
+        auto Observe = [&](FVector At, FVector Facing, double Height)
+        {
+            for (int32 I = 0; I < Probes.Num(); ++I)
+            {
+                const uint32 Bit = uint32(1) << I;
+                if ((Opt.Seen & Bit) || Probes[I].bClaimed) continue;
+                const FVector Gap = Probes[I].Point-At;
+                if (Gap.SizeSquared() > Range2 || !OrcenVision::Evaluate(Facing,Gap).bFocused) continue;
+                if (OpenView(World,At,Probes[I].Point,Params,Height)) Opt.Seen |= Bit;
+            }
+        };
+
+        if (Path.Num() > 1)
+        {
+            TArray<double,TInlineAllocator<32>> Along{0.};
+            for (int32 I = 1; I < Path.Num(); ++I)
+                Along.Add(Along.Last()+FVector::Dist(Path[I-1],Path[I]));
+            const double Length = Along.Last();
+            const int32 Samples = FMath::Clamp(FMath::CeilToInt(Length/245.)+1,2,8);
+            int32 Leg = 1;
+            for (int32 I = 0; I < Samples; ++I)
+            {
+                const double Distance = Length*I/(Samples-1);
+                while (Leg+1 < Path.Num() && Distance > Along[Leg]) ++Leg;
+                const double Span = Along[Leg]-Along[Leg-1];
+                if (Span <= UE_SMALL_NUMBER) continue;
+                const FVector At = FMath::Lerp(Path[Leg-1],Path[Leg],(Distance-Along[Leg-1])/Span);
+                const FVector Tangent = (Path[Leg]-Path[Leg-1]).GetSafeNormal2D();
+                // The shaft moves vertically and its visibility is checked
+                // from the adjoining actual landings, not from invented yaw.
+                if (Tangent.IsNearlyZero()) continue;
+                const FRotator Heading(0.,Tangent.Rotation().Yaw,0.);
+                Forward = FMath::RInterpConstantTo(Forward.Rotation(),Heading,
+                    I ? WalkTime/(Samples-1) : 0.,TurnSpeed).Vector();
+                const FVector Ahead = At + (Path[Leg]-At).GetClampedToMaxSize(70.);
+                Observe(At,Forward,ForecastEye(World,At,Ahead));
+            }
+            if (Opt.Seen) Opt.Rate = FMath::CountBits(Opt.Seen)/(FMath::Max(.15,WalkTime)+PlanCost);
+        }
+
+        // Spend turn time only if it buys views that the walk would miss.
+        // Try a cone centered on each genuinely visible remaining point.
+        const FVector At = Path.Last();
+        const double Height = ForecastEye(World,At,At);
+        FVector Bearings[NearProbeCount+SpreadProbeCount] = {};
+        uint32 CanSee = 0;
+        for (int32 I = 0; I < Probes.Num(); ++I)
+        {
+            const uint32 Bit = uint32(1) << I;
+            if ((Opt.Seen & Bit) || Probes[I].bClaimed) continue;
+            const FVector Gap = Probes[I].Point-At;
+            const FVector Bearing = Gap.GetSafeNormal2D();
+            if (Gap.SizeSquared() > Range2 || Bearing.IsNearlyZero() ||
+                !OpenView(World,At,Probes[I].Point,Params,Height)) continue;
+            Bearings[I] = Bearing;
+            CanSee |= Bit;
+        }
+        const uint32 WalkSeen = Opt.Seen;
+        for (int32 I = 0; I < Probes.Num(); ++I)
+        {
+            if (!(CanSee & (uint32(1) << I))) continue;
+            const double Angle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Forward.Dot(Bearings[I]),-1.,1.)));
+            const double Cost = WalkTime + .18 + Angle/TurnSpeed;
+            if (Cost > TimeLeft) continue;
+            uint32 AllSeen = WalkSeen;
+            for (int32 J = 0; J < Probes.Num(); ++J)
+                if ((CanSee & (uint32(1) << J)) && OrcenVision::Evaluate(Bearings[I],Probes[J].Point-At).bFocused)
+                    AllSeen |= uint32(1) << J;
+            const double Value = FMath::CountBits(AllSeen)/(Cost+PlanCost);
+            if (Value > Opt.Rate) Opt = {AllSeen,Bearings[I],Value};
+        }
+        return Opt;
     }
 }
 
@@ -390,21 +606,18 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
     const bool bTrail = bAssign && Lead == this;
     const FVector Pos = GetActorLocation();
     const double Radius = SearchLimit;
-    const double MinStep = FMath::Min(160., Radius * .30);
+    const double MinStep = bAssign ? FMath::Min(160.,Radius*.30) : ArrivalDistance+12.;
     const double Spacing = FMath::Min(225., Radius * .46);
     SearchVia = FVector::ZeroVector;
+    SearchExpected.Reset();
+    SearchViewHeading = FVector::ZeroVector;
     // No one should reserve an abandoned waypoint while waiting for the
     // new assignment. If time runs out the guard scans where they stand.
     SearchGoal = Pos;
     const double TravelBudget = (SearchRemaining - (bAssign && bHelper ? .60 : .20)) * WalkSpeed + ArrivalDistance;
-    if (TravelBudget < MinStep) return false;
+    if (SearchRemaining <= .18f || (bAssign && TravelBudget < MinStep)) return false;
     TArray<FVector, TInlineAllocator<12>> Reserved, Directions;
-    struct FViewpoint { FVector Point; double EyeHeight; };
-    TArray<FViewpoint, TInlineAllocator<12>> Committed;
-    auto EyeAt = [this](FVector Point)
-    {
-        return OrcenRoutes::Clear(GetWorld(), Point, Point) ? 50. : OrcenCover::CrouchedEyeOffset;
-    };
+    TArray<const AOrcenFighter*,TInlineAllocator<8>> Committed;
     struct FExit { FVector Point; double Clearance; };
     TArray<FExit, TInlineAllocator<2>> SharedExits;
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
@@ -420,7 +633,7 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
             if (!It->bScanning && It->Glimpse.Remaining <= 0.f && !It->IsHeld() &&
                 It->SearchLeg >= 0 && It->LegElapsed < It->SearchTravelLimit)
             {
-                if (!bAssign) Committed.Add({It->SearchGoal, EyeAt(It->SearchGoal)});
+                if (!bAssign) Committed.Add(*It);
                 // A scan can stop short of its goal. Keep the actual
                 // dismount free while a teammate uses this single-file
                 // crossing, without reserving the ladder itself.
@@ -440,39 +653,60 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
     const auto& Cells = Owner.SearchCoverage.Visible;
     const FGrid Grid(Owner);
     TArray<FVector, TInlineAllocator<200>> Unseen;
+    int32 DistantUnseen = 0;
     for (int32 I = 0; I < Cells.Num(); ++I)
-        if (!Cells[I]) Unseen.Add(Grid.Cell(I));
-    // Compare all viewpoints against the same evenly spaced sample of the
-    // unchecked map. Rotate the sample between guards and successive legs.
+    {
+        if (Cells[I]) continue;
+        const FVector Point = Grid.Cell(I);
+        Unseen.Add(Point);
+        DistantUnseen += FVector::DistSquared(Pos,Point) > FMath::Square(4.*Grid.Step);
+    }
+    const double Explore = bAssign ? 0. : FMath::SmoothStep(8.,96.,double(DistantUnseen));
+    // When unchecked ground is widespread, prioritize a plan that carries
+    // the guard somewhere useful before spending time on another decision.
+    const double PlanCost = 1.1*Explore;
+    const int32 NearbyCount = FMath::RoundToInt(FMath::Lerp(double(NearProbeCount),3.,Explore));
+    // Keep the nearest unchecked dots in every comparison. A spread that
+    // rotates between legs still puts distant lanes and floors in play.
     const auto Params = SightQuery(GetWorld());
-    struct FProbe { FVector Point; bool bClaimed; };
-    TArray<FProbe, TInlineAllocator<16>> Probes;
-    const int32 Count = FMath::Min(16, Unseen.Num());
+    TArray<FSearchProbe,TInlineAllocator<NearProbeCount+SpreadProbeCount>> Probes;
+    auto AddProbe = [&](const FVector& Point)
+    {
+        if (Probes.ContainsByPredicate([&](const FSearchProbe& Probe){ return Probe.Point == Point; })) return;
+        const bool bClaimed = Committed.ContainsByPredicate([&](const AOrcenFighter* Guard)
+            { return Guard->SearchExpected.Contains(Point); });
+        Probes.Add({Point,bClaimed});
+    };
+    if (!bAssign)
+    {
+        TArray<FVector,TInlineAllocator<NearProbeCount>> Nearby;
+        auto Closer = [&](const FVector& A,const FVector& B)
+            { return FVector::DistSquared(Pos,A) < FVector::DistSquared(Pos,B); };
+        for (const FVector& Point : Unseen)
+        {
+            if (Nearby.Num() == NearbyCount && !Closer(Point,Nearby.Last())) continue;
+            Nearby.Add(Point);
+            Nearby.Sort(Closer);
+            if (Nearby.Num() > NearbyCount) Nearby.Pop();
+        }
+        for (const FVector& Point : Nearby) AddProbe(Point);
+    }
+    const int32 SpreadCount = bAssign ? SpreadProbeCount : SpreadProbeCount+NearProbeCount-NearbyCount;
+    const int32 Count = FMath::Min(SpreadCount,Unseen.Num());
     const int64 ProbeOffset = bAssign ? 0 : int64(GuardId)*41 + int64(SearchLeg)*SamplingStride(Unseen.Num());
     for (int32 I = 0; I < Count; ++I)
-    {
-        const FVector Point = Unseen[(I * Unseen.Num() / Count + ProbeOffset) % Unseen.Num()];
-        // A teammate's planned view is only a preference for this decision.
-        // Recompute it from live destinations without changing observations.
-        const bool bClaimed = Committed.ContainsByPredicate([&](const FViewpoint& Stop)
-        {
-            return FVector::DistSquared2D(Stop.Point, Point) >= 80.*80. &&
-                OpenView(GetWorld(), Stop.Point, Point, Params, Stop.EyeHeight);
-        });
-        Probes.Add({Point, bClaimed});
-    }
+        AddProbe(Unseen[(I * Unseen.Num() / Count + ProbeOffset) % Unseen.Num()]);
 
     // Extra guards expand the search area, not the weight of the heat map.
     // Bound its influence so large parties still respect their own sectors.
     const double Density = FMath::Square(8. * Grid.Step / Radius);
     const double IdealLeg = bAssign ? FMath::Min(.70 * Radius, 5.5 * WalkSpeed) : 360.;
+    const double FocusedRange = OrcenVision::MaxFocusedRange();
 
     const bool bOnDeck = OrcenGallery::Contains(Pos);
     // Compare the new views per second of walking and looking around.
     // A guard can still spot a target before finishing the scan.
-    const double Scan = ScanTime(Kind, SearchLeg + 1);
-    auto CoverageValue = [Scan](double Gain, double Travel) { return Gain / (Scan + Travel / WalkSpeed); };
-    struct FOption { FVector Point; double Score, LowerBound; bool bTransition; double Potential; bool bStairContinuation; };
+    struct FOption { FVector Point; double Score, LowerBound; bool bTransition; double Potential; bool bStairContinuation, bLocal; };
     TArray<FOption, TInlineAllocator<96>> Options;
     auto Consider = [&](FVector Point, const FSurface& Surface, bool bCorner, bool bStairContinuation = false)
     {
@@ -497,8 +731,9 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
             Heading * (bTrail ? 1900. : bFirst ? 1150. : 95.);
         Score += (bCorner ? (bTrail ? 560. : bSector ? 110. : 205.) : 0.) + 105. * Depth / Radius;
         Score -= FMath::Abs(Step - IdealLeg) * .50;
+        const bool bLocal = !bAssign && FVector::DistSquared(Pos,Point) < FMath::Square(280.);
         for (const FVector& Occupied : Reserved)
-            if (FVector::Dist(Occupied, Point) < Spacing) return;
+            if (FVector::Dist(Occupied, Point) < (bLocal ? 90. : Spacing)) return;
         for (const FVector& Assigned : Directions)
             Score -= FMath::Max(0., FVector::DotProduct(Direction, Assigned) - .50) * (bAssign ? 1300. : 550.);
         for (int32 I = 0; I < RecentGoals.Num(); ++I)
@@ -517,16 +752,17 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
                     Score += Near * Density * (bTrail || !Lead ? 5. : 24.);
             }
         }
-        else for (const FProbe& Probe : Probes)
+        else for (const FSearchProbe& Probe : Probes)
         {
             // Estimate nearby coverage before spending sight rays.
             if (Probe.bClaimed) continue;
             const FVector& Sample = Probe.Point;
-            const double Range = FVector::Dist2D(Sample, Point);
-            if (Range >= 80. && Range <= OrcenTuning().SightDistance && OrcenGallery::Contains(Sample) == bUpper)
+            const double Range = FVector::Dist(Sample, Point);
+            if (Range <= FocusedRange && OrcenGallery::Contains(Sample) == bUpper)
                 Potential += 1. + FMath::Max(0., 1. - Range / 450.);
         }
-        Options.Add({Point, Score, Step, bTransition, CoverageValue(Potential, Step), bStairContinuation});
+        if (bLocal && Options.ContainsByPredicate([&](const FOption& Other){ return Other.Point.Equals(Point,6.); })) return;
+        Options.Add({Point,Score,Step,bTransition,Potential/(.30+Step/WalkSpeed+PlanCost),bStairContinuation,bLocal});
     };
     if (bFirst && bTrail && Grid.Area.StairTrailExit)
     {
@@ -554,11 +790,20 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
     if (!bAssign)
     {
         // A narrow aisle may have no route corner or radial point in the
-        // right place. Look for views beside each actual unchecked sample.
-        for (const FProbe& Probe : Probes)
+        // right place. Check smaller offsets around nearby unchecked dots.
+        for (const FSearchProbe& Probe : Probes)
+        {
+            const bool bNearby = FVector::DistSquared(Pos,Probe.Point) < FMath::Square(400.);
             for (const FVector& Axis : {FVector::ForwardVector, -FVector::ForwardVector,
                                        FVector::RightVector, -FVector::RightVector})
-                Consider(Probe.Point + Axis * 150., Surfaces[OrcenGallery::Contains(Probe.Point) ? 1 : 0], false);
+            {
+                const auto& Surface = Surfaces[OrcenGallery::Contains(Probe.Point) ? 1 : 0];
+                Consider(Probe.Point + Axis * 150.,Surface,false);
+                if (bNearby) Consider(Probe.Point + Axis * 65.,Surface,false);
+            }
+        }
+        for (int32 I = 0; I < 8; ++I)
+            Consider(Pos+FRotator(0.,45.*I,0.).Vector()*75.,Surfaces[bOnDeck ? 1 : 0],false);
     }
     Options.Sort([](const FOption& A, const FOption& B)
     {
@@ -566,24 +811,35 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
         return A.Potential != B.Potential ? A.Potential > B.Potential : A.Score > B.Score;
     });
     double Best = -DBL_MAX, BestCoverage = -DBL_MAX;
-    int32 Checked = 0, Routes = 0;
+    FSearchForecast BestView;
+    const FVector Forward = GetActorForwardVector();
+    const float TurnRate = GuardFacingRate();
+    if (!bAssign && (RecentGoals.IsEmpty() || !RecentGoals.Last().Equals(Pos,1.)))
+    {
+        const FVector Still[] = {Pos};
+        const auto View = ForecastView(GetWorld(),Still,Probes,Params,Forward,0.,SearchRemaining,TurnRate,PlanCost);
+        if (View.Seen)
+        {
+            BestView = View;
+            BestCoverage = View.Rate;
+            Best = 0.;
+            SearchTravelLimit = 0.f;
+        }
+    }
+    int32 Checked = 0, LocalChecked = 0, LocalPriced = 0, OtherPriced = 0;
     for (int32 Index = 0; Index < Options.Num(); ++Index)
     {
-        if (bAssign && Checked >= 6) break;
-        // If the best estimates all look into cover or a teammate's
-        // sector, spread eight more checks across the remaining choices.
-        if (Checked >= 16)
-        {
-            if (BestCoverage > 0. || Checked >= 24) break;
-            Index += (Options.Num() - Index - 1) / (24 - Checked);
-        }
+        if (bAssign ? (Checked >= 6 || OtherPriced >= 12) : (LocalPriced >= 12 && OtherPriced >= 12)) break;
         const FOption& Option = Options[Index];
+        int32& Priced = Option.bLocal ? LocalPriced : OtherPriced;
+        if (!bAssign && (Priced >= 12 || (Option.bLocal ? LocalChecked >= 8 : Checked-LocalChecked >= 10))) continue;
         if (SharedExits.ContainsByPredicate([&](const FExit& Crossing)
             { return FVector::Dist(Crossing.Point, Option.Point) < Crossing.Clearance; })) continue;
         // Reassign from the guard's actual position. GoTowards uses the
         // corner graph if cover separates the guard from the new sector.
         const bool bUseStairs = OrcenDais::Height(Option.Point) > 0. && OrcenDais::Height(Pos) <= 0.;
         if (!CanOccupy(GetWorld(), Option.Point, OrcenGallery::Contains(Option.Point))) continue;
+        ++Priced;
         const double Direct = !Option.bTransition && !bUseStairs ?
             OrcenRoutes::DirectCost(GetWorld(), Pos, Option.Point, WalkSpeed) : DBL_MAX;
         bool bDirect = Direct != DBL_MAX;
@@ -591,7 +847,6 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
         // A standing straight line already attains the walking lower bound.
         // Cover or low clearance can make a longer walk faster instead.
         const bool bCompareRoute = !bDirect || Direct > Option.LowerBound;
-        const bool bDeferredRoute = bCompareRoute && !bAssign && !bUseStairs && !Option.bTransition;
         auto PriceRoute = [&]()
         {
             const double Route = PostDistance(Option.Point, WalkSpeed);
@@ -604,7 +859,7 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
             const FVector Foot(OrcenDais::East + 75., OrcenDais::Center, 98.);
             Travel = PostDistance(Foot, WalkSpeed) + FVector::Dist(Foot, Option.Point);
         }
-        else if (bCompareRoute && !bDeferredRoute) PriceRoute();
+        else if (bCompareRoute) PriceRoute();
         double Score = Option.Score;
         FVector Via = FVector::ZeroVector;
         if (bAssign && bHelper && !Option.bTransition && !bUseStairs && FVector::Dist2D(Pos, LastKnown) > Spacing &&
@@ -634,46 +889,36 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
         }
         // Leave a second for routes that still have to round cover.
         const double Buffer = bDirect || !Via.IsZero() ? 0. : WalkSpeed;
-        if ((bDeferredRoute ? Option.LowerBound : Travel) + Buffer > TravelBudget) continue;
+        if (Travel + Buffer > TravelBudget) continue;
         ++Checked;
-        int32 Gain = 0;
-        bool bShared = false;
-        const double EyeHeight = EyeAt(Option.Point);
-        for (const FProbe& Probe : Probes)
+        LocalChecked += Option.bLocal;
+        TArray<FVector> Path;
+        bool bForecast = false;
+        if (Via.IsZero()) bForecast = OrcenRoutes::ForecastPath(GetWorld(),Pos,Option.Point,WalkSpeed,Path);
+        else
         {
-            const FVector& Sample = Probe.Point;
-            if (!bAssign && FVector::DistSquared2D(Option.Point, Sample) < 80.*80.) continue;
-            if (!OpenView(GetWorld(), Option.Point, Sample, Params, EyeHeight)) continue;
-            if (Probe.bClaimed) bShared = true;
-            else ++Gain;
-        }
-        if (bAssign) Score += Gain * (bTrail ? 5. : 12.);
-        // Any new view wins over a shared one, and a shared view is still
-        // better than revisiting ground the party has actually checked.
-        auto Value = [&](double Length)
-        {
-            if (bAssign) return 0.;
-            return Gain ? CoverageValue(Gain, Length) : bShared ? 0. : -1.;
-        };
-        if (bDeferredRoute)
-        {
-            // Price detours around cover only for promising alternatives.
-            // Floor changes have already been priced with the full route.
-            if ((Gain || bShared) && Value(Option.LowerBound) >= BestCoverage && Routes < (Checked > 16 ? 6 : 4))
+            TArray<FVector> Beyond;
+            bForecast = OrcenRoutes::ForecastPath(GetWorld(),Pos,Via,WalkSpeed,Path) &&
+                OrcenRoutes::ForecastPath(GetWorld(),Via,Option.Point,WalkSpeed,Beyond);
+            if (bForecast)
             {
-                ++Routes;
-                PriceRoute();
+                Beyond.RemoveAt(0);
+                Path.Append(Beyond);
             }
-            else if (!bDirect) continue;
-            if (Travel + (bDirect ? 0. : WalkSpeed) > TravelBudget) continue;
         }
+        if (bForecast) TrimArrival(Path);
+        const double Seconds = FMath::Max(0.,Travel-ArrivalDistance+3.)/WalkSpeed;
+        const auto View = bForecast ? ForecastView(GetWorld(),Path,Probes,Params,Forward,Seconds,SearchRemaining,TurnRate,PlanCost) :
+            FSearchForecast{};
+        if (bAssign) Score += FMath::CountBits(View.Seen)*(bTrail ? 5. : 12.);
         Score -= bDirect ? 0. : Option.bTransition ? 120. : 480.;
         Score -= .50 * (FMath::Abs(Travel - IdealLeg) - FMath::Abs(Option.LowerBound - IdealLeg));
-        const double Coverage = Value(Travel);
+        const double Coverage = bAssign ? 0. : View.Rate;
         if (Coverage > BestCoverage || (Coverage == BestCoverage && Score > Best))
         {
             Best = Score;
             BestCoverage = Coverage;
+            BestView = View;
             SearchGoal = Option.Point;
             SearchVia = Via;
             SearchTravelLimit = FMath::Max(3.5, Travel / WalkSpeed + (bDirect ? 1.5 : 3.));
@@ -681,6 +926,13 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
         }
     }
     if (Best == -DBL_MAX) return false;
+    for (int32 I = 0; I < Probes.Num(); ++I)
+        if (BestView.Seen & (uint32(1) << I)) SearchExpected.Add(Probes[I].Point);
+    SearchViewHeading = BestView.ViewHeading;
+    SearchPlanDelay = 0.f;
+    SearchPlanReview = .2f;
+    bSearchPlanInvalidated = false;
+    SearchStallTime = 0.f;
     if (!bAssign) ActivePassage = 0;
     if (RecentGoals.Num() >= 6) RecentGoals.RemoveAt(0);
     RecentGoals.Add(SearchGoal);
@@ -701,12 +953,19 @@ void AOrcenFighter::BalanceStairAssignments(TArrayView<AOrcenFighter*> Helpers)
     auto CanTrade = [](const AOrcenFighter& Guard)
     {
         return !Guard.bScanning && !Guard.IsClimbing() && Guard.SearchVia.IsZero() &&
-            !Guard.RecentGoals.IsEmpty() && !StairSide(Guard.SearchGoal) && OrcenDais::Height(Guard.SearchGoal) == 0. &&
+            Guard.SearchLeg >= 0 && !StairSide(Guard.SearchGoal) && OrcenDais::Height(Guard.SearchGoal) == 0. &&
             (StairSide(Guard.GetActorLocation()) || Contains(Guard.GetActorLocation()) != Contains(Guard.SearchGoal));
     };
     auto Retarget = [](AOrcenFighter& Guard, double Distance)
     {
-        Guard.RecentGoals.Last() = Guard.SearchGoal;
+        if (Guard.RecentGoals.IsEmpty()) Guard.RecentGoals.Add(Guard.SearchGoal);
+        else Guard.RecentGoals.Last() = Guard.SearchGoal;
+        Guard.SearchExpected.Reset();
+        Guard.SearchViewHeading = FVector::ZeroVector;
+        Guard.SearchPlanDelay = 0.f;
+        Guard.SearchPlanReview = .2f;
+        Guard.bSearchPlanInvalidated = false;
+        Guard.SearchStallTime = 0.f;
         Guard.ActivePassage = 0;
         Guard.SearchTravelLimit = FMath::Max(3.5, Distance / OrcenCoverage::WalkSpeed + 3.);
     };
@@ -750,13 +1009,15 @@ void AOrcenFighter::BalanceStairAssignments(TArrayView<AOrcenFighter*> Helpers)
 void AOrcenFighter::BeginScan()
 {
     using namespace OrcenCoverage;
-    bScanning = true;
     SearchVia = FVector::ZeroVector;
-    LegElapsed = RouteRefresh = 0.f;
+    LegElapsed = RouteRefresh = SearchPlanDelay = SearchStallTime = 0.f;
+    bSearchPlanInvalidated = false;
+    ConsumeMovementInputVector();
     GetCharacterMovement()->StopMovementImmediately();
     ScanYaw = GetActorRotation().Yaw;
     if (bInspecting)
     {
+        bScanning = true;
         ScanDuration = InspectionDuration;
         RecordSearchCoverage(0.f);
         // Take the long way round to check both shoulders, ending on the
@@ -766,66 +1027,148 @@ void AOrcenFighter::BeginScan()
         OrcenRecorder::Event(TEXT("search_inspect"), *this);
         return;
     }
-    ScanDuration = ScanTime(Kind, SearchLeg);
-    ScanFocus = 0.;
     const AOrcenFighter* Lead = SearchLeader();
     const AOrcenFighter& Owner = Lead ? *Lead : *this;
-    const auto& Cells = Owner.SearchCoverage.Visible;
-    const FGrid Grid(Owner);
+    const auto& Map = Owner.SearchCoverage;
     const FVector Pos = GetActorLocation();
+    const FVector Forward = GetActorForwardVector();
+    const double SightRange = OrcenVision::MaxFocusedRange();
     const double EyeHeight = bCrouchedStance ? OrcenCover::CrouchedEyeOffset : 50.;
-    const auto Params = SightQuery(GetWorld());
-    FVector Aim = FVector::ZeroVector, FirstView = FVector::ZeroVector;
-    int32 Budget = 24;
-    for (int32 I = 0; I < Cells.Num() && Budget > 0; ++I)
+    const bool bHasPlannedView = !SearchViewHeading.IsNearlyZero();
+    struct FView { FVector Point; double Priority; };
+    TArray<FView,TInlineAllocator<32>> Pending;
+    for (int32 I = 0; I < Map.Points.Num(); ++I)
     {
-        const int32 Index = (I * Owner.SearchCoverage.Stride + SearchCoverage.Cursor) % Cells.Num();
-        if (Cells[Index]) continue;
-        const FVector Point = Grid.Cell(Index);
-        if (FVector::DistSquared2D(Pos, Point) > FMath::Square(OrcenTuning().SightDistance)) continue;
-        --Budget;
-        if (!OpenView(GetWorld(), Pos, Point, Params, EyeHeight)) continue;
-        const FVector Direction = (Point - Pos).GetSafeNormal2D();
-        if (FirstView.IsNearlyZero()) FirstView = Direction;
-        Aim += Direction;
+        if (Map.Visible[I]) continue;
+        const FVector Point = Map.Points[I];
+        const FVector Gap = Point-Pos;
+        const double Distance = Gap.Size();
+        if (Distance > SightRange || !OrcenVision::Evaluate(Gap.GetSafeNormal2D(),Gap).bFocused) continue;
+        const bool bInPlannedView = bHasPlannedView && OrcenVision::Evaluate(SearchViewHeading,Gap).bFocused;
+        Pending.Add({Point,Distance * (bInPlannedView ? .55 : 1.)});
     }
-    // Opposing pockets can average to a blind wall. Finish the scan
-    // facing at least one genuine line of sight from the arrival point.
-    if (Aim.IsNearlyZero() || FVector::DotProduct(Aim.GetSafeNormal2D(), FirstView) <
-        FMath::Cos(FMath::DegreesToRadians(.5 * OrcenTuning().SightAngle))) Aim = FirstView;
-    if (!Aim.IsNearlyZero()) ScanFocus = FMath::FindDeltaAngleDegrees(ScanYaw, Aim.Rotation().Yaw);
+    Pending.Sort([](const FView& A,const FView& B){ return A.Priority < B.Priority; });
+    const auto Params = SightQuery(GetWorld());
+    TArray<FVector,TInlineAllocator<24>> Visible;
+    for (int32 I = 0; I < FMath::Min(24,Pending.Num()); ++I)
+        if (OpenView(GetWorld(),Pos,Pending[I].Point,Params,EyeHeight))
+            Visible.Add(Pending[I].Point);
+    SearchExpected.Reset();
+    SearchGoal = Pos;
+    if (Visible.IsEmpty())
+    {
+        // No useful view from here. Let the planner move us elsewhere, or
+        // wait briefly before retrying if the party has no viable plan.
+        bScanning = false;
+        SearchViewHeading = FVector::ZeroVector;
+        SearchPlanDelay = .45f;
+        return;
+    }
+    const auto InView = [&](FVector Point,FVector Heading)
+    {
+        return OrcenVision::Evaluate(Heading,Point-Pos).bFocused;
+    };
+    FVector Aim = SearchViewHeading;
+    if (Aim.IsNearlyZero() || !Visible.ContainsByPredicate([&](FVector Point){ return InView(Point,Aim); }))
+    {
+        // Keep an already useful facing, otherwise aim at the nearest dot.
+        Aim = Visible.ContainsByPredicate([&](FVector Point){ return InView(Point,Forward); }) ?
+            Forward : (Visible[0]-Pos).GetSafeNormal2D();
+    }
+    for (const FVector& Point : Visible)
+        if (InView(Point,Aim)) SearchExpected.Add(Point);
+    bScanning = true;
+    SearchViewHeading = Aim;
+    SearchPlanReview = .10f;
+    ScanFocus = FMath::FindDeltaAngleDegrees(ScanYaw,Aim.Rotation().Yaw);
+    ScanDuration = float(FMath::Abs(ScanFocus)/FMath::Max(1.f,GuardFacingRate())) + SearchScanDwell;
     OrcenRecorder::Event(TEXT("search_scan"), *this, nullptr, SearchLeg);
 }
 
 void AOrcenFighter::UpdateSweep(float Dt)
 {
+    using namespace OrcenCoverage;
+    if (IsClimbing()) return;
     RecordSearchCoverage(Dt);
     LegElapsed += Dt;
-    if (!bScanning)
+    if (!bInspecting && !SearchExpected.IsEmpty())
     {
-        // Allow incoming guards enough time to reach their sector, but stop
-        // pushing through a blocked route and reassess from the current spot.
-        const double Distance = FVector::Dist(GetActorLocation(), SearchGoal);
-        if (Distance < OrcenCoverage::ArrivalDistance || LegElapsed > SearchTravelLimit) BeginScan();
-        else
+        SearchPlanReview -= Dt;
+        if (SearchPlanReview <= 0.f)
         {
-            if (!SearchVia.IsZero() && FVector::Dist(GetActorLocation(), SearchVia) < OrcenCoverage::ArrivalDistance)
+            const AOrcenFighter* Lead = SearchLeader();
+            const auto& Map = (Lead ? Lead : this)->SearchCoverage;
+            SearchExpected.RemoveAll([&](const FVector& Point)
             {
-                SearchVia = FVector::ZeroVector;
-                RouteRefresh = 0.f;
-            }
-            GoTowards(SearchVia.IsZero() ? SearchGoal : SearchVia, Dt, OrcenCoverage::WalkSpeed);
+                const int32 Index = Map.Points.IndexOfByKey(Point);
+                return !Map.Visible.IsValidIndex(Index) || Map.Visible[Index] != 0;
+            });
+            bSearchPlanInvalidated |= SearchExpected.IsEmpty();
+            SearchPlanReview = bScanning ? .10f : .20f;
+        }
+    }
+    auto Replan = [&](bool bAllowScan = true)
+    {
+        bScanning = false;
+        bSearchPlanInvalidated = false;
+        SearchPlanDelay = SearchStallTime = 0.f;
+        bInspecting = false;
+        if (!ChooseSearchPoint())
+        {
+            if (bAllowScan) BeginScan();
+            else SearchPlanDelay = .45f;
+        }
+    };
+    if (bScanning)
+    {
+        const float TurnDuration = bInspecting ? ScanDuration : FMath::Max(0.f,ScanDuration-SearchScanDwell);
+        const double Turn = ScanFocus * FMath::Clamp(LegElapsed / FMath::Max(TurnDuration,UE_KINDA_SMALL_NUMBER),0.f,1.f);
+        SetActorRotation(FRotator(0.,ScanYaw+Turn,0.));
+        if (LegElapsed >= ScanDuration || (!bInspecting && bSearchPlanInvalidated))
+        {
+            if (bInspecting) MeleeInspectionLeft = 0.f;
+            Replan(bInspecting || bSearchPlanInvalidated);
         }
         return;
     }
-    const double Phase = FMath::Min(1.f, LegElapsed / ScanDuration);
-    const double Arc = bInspecting ? 0. : ((Kind + SearchLeg) % 2 ? 70. : -70.);
-    const double Turn = ScanFocus * Phase + Arc * FMath::Sin(2. * UE_DOUBLE_PI * Phase);
-    SetActorRotation(FRotator(0., ScanYaw + Turn, 0.));
-    if (Phase >= 1.)
+    if (SearchPlanDelay > 0.f)
     {
-        if (bInspecting) MeleeInspectionLeft = 0.f;
-        bInspecting = false;
-        if (!ChooseSearchPoint()) BeginScan();
+        SearchPlanDelay -= Dt;
+        if (SearchPlanDelay <= 0.f) Replan();
+        return;
     }
+
+    const FVector Pos = GetActorLocation();
+    const int32 Stair = OrcenGallery::StairSide(Pos);
+    const bool bOnCrossing = Stair && ActivePassage == Stair && OrcenGallery::StairSide(SearchGoal) != Stair;
+    const bool bArrived = FVector::Dist(Pos,SearchGoal) < ArrivalDistance;
+    const bool bFirstLeg = SearchLeg == 0 && LegElapsed < .35f;
+    const bool bFollowingTrail = !bArrived && SearchLeg == 0 && IsSearchLeader() && StairTrailExit &&
+        SearchGoal.Equals(*StairTrailExit,1.);
+    if (bSearchPlanInvalidated && !bOnCrossing && !bFirstLeg && !bFollowingTrail)
+    {
+        Replan();
+        return;
+    }
+    // Reconsider a stopped walk before its deadline. Let single-file
+    // ladder queues use their route delay rather than treating them as walls.
+    const bool bCanRetarget = !bOnCrossing && ActivePassage != OrcenGallery::ViaLadder;
+    SearchStallTime = bCanRetarget && GetVelocity().SizeSquared2D() < FMath::Square(15.) ? SearchStallTime+Dt : 0.f;
+    if (bArrived && SearchViewHeading.IsNearlyZero())
+    {
+        Replan();
+        return;
+    }
+    if (bArrived || LegElapsed > SearchTravelLimit || SearchStallTime > .85f)
+    {
+        BeginScan();
+        if (!bScanning && ChooseSearchPoint()) SearchPlanDelay = 0.f;
+        return;
+    }
+    if (!SearchVia.IsZero() && FVector::Dist(Pos,SearchVia) < ArrivalDistance)
+    {
+        SearchVia = FVector::ZeroVector;
+        RouteRefresh = 0.f;
+    }
+    GoTowards(SearchVia.IsZero() ? SearchGoal : SearchVia,Dt,WalkSpeed);
 }

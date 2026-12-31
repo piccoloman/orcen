@@ -5,6 +5,7 @@
 #include "OrcenRecorder.h"
 #include "Components/AudioComponent.h"
 #include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -25,6 +26,7 @@ void AOrcenFighter::RunTraversalTest()
     static double Start=-1.;
     static bool bStarted=false, bPressed=false, bFell=false, bInterrupted=false;
     static bool bSafe=true;
+    static bool bLandingPawnClear=true;
     static FVector Goal, Last;
     enum class EStage { Mount, Travel, Rest, Reverse, Exit, Blocked, Clear };
     static EStage Stage=EStage::Mount;
@@ -43,7 +45,6 @@ void AOrcenFighter::RunTraversalTest()
     const bool bSpiralVault=Trial==11;
     const bool bEndVault=Trial==12;
     const bool bStairTakeoff=Trial>=13;
-    const bool bLastTrial=Trial==16;
     const int32 StairFlight=Trial==16 ? 4 : bSpiralVault || Trial==15 ? 3 : Trial==10 || Trial==14 ? 1 : -1;
     auto* PC=CastChecked<APlayerController>(GetController());
     auto Check=[](bool Pass,const TCHAR* Message)
@@ -105,6 +106,75 @@ void AOrcenFighter::RunTraversalTest()
         SetActorLocationAndRotation(At,FRotator(0,Yaw,0),false,nullptr,ETeleportType::TeleportPhysics);
         PC->SetControlRotation(FRotator(-13,Yaw,0));
     };
+    if (Trial==17)
+    {
+        // 15:05:24, game time 19.1059. The crouch sprint hit the southeast
+        // corner of the west shrine, rode 20 cm up its overlapping trim and
+        // stayed there until the player changed to a nearly southward input.
+        struct FInput { double Time; FVector Move; double Yaw; };
+        static const FInput Inputs[] = {
+            {0.,{-.835,-.480,0.},-98.68}, {.101,{-.829,-.559,0.},-98.68}, {.202,{-.792,-.594,0.},-98.68},
+            {.504,{-.792,-.594,0.},-98.68}, {.606,{-.433,-.141,0.},-98.68}, {.706,{0.,0.,0.},-98.68},
+            {.807,{-.107,.016,0.},-98.68}, {.908,{-.898,-.351,0.},-98.68}, {1.009,{-.650,-.729,0.},-98.49},
+            {1.110,{.012,-.998,0.},-85.37}, {1.212,{.168,-.986,0.},-70.53}, {1.314,{-.580,-.787,0.},-69.88},
+            {1.417,{-.928,-.368,0.},-69.88}, {1.517,{-.937,-.343,0.},-69.88}, {1.718,{-.937,-.343,0.},-69.88}
+        };
+        static double PeakHeight=0., Stall=0., LongestStall=0.;
+        static bool bSprintApproach=false, bClearedWhileHeld=false, bCrouchedThroughout=true;
+        const FVector Approach(-1800.031,-497.702,98.15);
+        constexpr double SprintRelease = .568576;
+        if (Start<0.)
+        {
+            Place(Approach,-150.12);
+            SetAction(EOrcenAction::Idle);
+            SetCrouchedStance(true);
+            Stamina=MaxStamina;
+            GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+            GetCharacterMovement()->Velocity={-266.872,-154.282,0.};
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftShift,IE_Pressed,1.f));
+            Check(GetWorld()->LineTraceTestByChannel(Approach,FVector(-1930.,-430.,98.15),ECC_Camera),
+                TEXT("the shrine still presents a solid face at the captured approach"));
+            Start=Now;
+        }
+
+        const double Age=Now-Start;
+        const FVector At=GetActorLocation();
+        PeakHeight=FMath::Max(PeakHeight,At.Z);
+        bSprintApproach |= Age<.2 && bSprinting && GetVelocity().Size2D()>260.;
+        bCrouchedThroughout &= bCrouchedStance && !IsClimbing();
+        if (Age>.15 && Age<.58)
+        {
+            Stall = GetVelocity().Size2D()<10. ? Stall+GetWorld()->GetDeltaSeconds() : 0.;
+            LongestStall=FMath::Max(LongestStall,Stall);
+        }
+        if (Age<.62) bClearedWhileHeld |= At.Y < -553. && At.X < -1840.;
+        if (Age>=SprintRelease && Age-GetWorld()->GetDeltaSeconds()<SprintRelease)
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftShift,IE_Released,0.f));
+        if (Age>=Inputs[UE_ARRAY_COUNT(Inputs)-1].Time)
+        {
+            Drive(0.f);
+            UE_LOG(LogTemp,Display,TEXT("Traversal shrine replay at %s, peak Z %.2f, longest stall %.3fs, cleared on held input %d"),
+                *At.ToString(),PeakHeight,LongestStall,bClearedWhileHeld);
+            Check(bSprintApproach && bCrouchedThroughout,TEXT("the recorded approach starts in a real crouch sprint and stays crouched"));
+            Check(PeakHeight<=GalleryStandOffset+4. && LongestStall<.16 && bClearedWhileHeld,
+                TEXT("held diagonal input clears the shrine corner without mounting the trim or stalling"));
+            Check(GetCharacterMovement()->IsMovingOnGround() && At.X < -1900. && At.Y < -560.,
+                TEXT("the recorded release and turn continue west on the courtyard floor"));
+            Finish();
+            return;
+        }
+        int32 Index=1;
+        while (Age>Inputs[Index].Time) ++Index;
+        const FInput& A=Inputs[Index-1];
+        const FInput& B=Inputs[Index];
+        const double Alpha=(Age-A.Time)/(B.Time-A.Time);
+        const FVector Push=FMath::Lerp(A.Move,B.Move,Alpha);
+        const FRotator Aim(-17.21,FMath::Lerp(A.Yaw,B.Yaw,Alpha),0.);
+        PC->SetControlRotation(Aim);
+        const FVector Forward=Aim.Vector().GetSafeNormal2D();
+        Drive(Push.Dot(Forward),Push.Dot(FVector::CrossProduct(FVector::UpVector,Forward)));
+        return;
+    }
     if (Start<0.)
     {
         if (!Trial)
@@ -277,8 +347,8 @@ void AOrcenFighter::RunTraversalTest()
             if (!bTakeoff)
             {
                 UE_LOG(LogTemp,Display,TEXT("Stair trial %d from %s expected %s"),Trial,*Pos.ToString(),*Goal.ToString());
-                if (bLastTrial) Finish();
-                else { ++Trial; Start=-1.; }
+                ++Trial;
+                Start=-1.;
                 return;
             }
             Last=Pos;
@@ -316,13 +386,21 @@ void AOrcenFighter::RunTraversalTest()
             Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
             Box->SetWorldLocation(Center);
             Box->RegisterComponent();
-            StairObstruction=Blocker;
-            Check(!CanClimb(),bLanding ? TEXT("an obstructed stair landing suppresses the vault prompt") :
-                TEXT("an obstructed rail arc suppresses the vault prompt"));
-            Tap(Trial==9 ? EKeys::SpaceBar : EKeys::Gamepad_FaceButton_Bottom);
-            Stage=EStage::Blocked;
-            Since=Now;
-            return;
+            if (bLanding)
+            {
+                Check(AvailableTraversal()==M::Vault,TEXT("a solid box over the stair landing still permits a vault"));
+                Blocker->Destroy();
+                Stage=EStage::Clear;
+            }
+            else
+            {
+                StairObstruction=Blocker;
+                Check(!CanClimb(),TEXT("an obstructed rail arc suppresses the vault prompt"));
+                Tap(EKeys::Gamepad_FaceButton_Bottom);
+                Stage=EStage::Blocked;
+                Since=Now;
+                return;
+            }
         }
         if (bStairVault && Stage==EStage::Blocked)
         {
@@ -342,11 +420,9 @@ void AOrcenFighter::RunTraversalTest()
         }
         if (Trial==2)
         {
-            // The shortest and longest arcs both pass within a capsule
-            // diameter of this pawn. The contextual offer must disappear.
             Guard->SetActorLocation(Goal);
-            Check(!CanClimb(),TEXT("occupied vault landing blocks takeoff"));
-            Guard->SetActorLocation({1550,0,98.15});
+            bLandingPawnClear=true;
+            Check(AvailableTraversal()==M::Vault,TEXT("a guard on the landing still permits a vault"));
         }
         Tap((Trial%2) ? EKeys::SpaceBar : EKeys::Gamepad_FaceButton_Bottom);
         Since=Now;
@@ -407,7 +483,7 @@ void AOrcenFighter::RunTraversalTest()
     {
         // Hold with the head below deck, back down, then climb through
         // the previously hidden upper rungs once the sentry turns away.
-        static bool Hidden=true, Quiet=true, Exposed=false;
+        static bool Hidden=true, Quiet=true, Exposed=false, bSampledApproach=false;
         static int32 Phase=0;
         const float P=LadderProgress();
         if (Phase<5)
@@ -447,16 +523,21 @@ void AOrcenFighter::RunTraversalTest()
         {
             if (IsOnLadder())
             {
-                // 16:12:59 held at Z=409 with a quiet exit selected.
-                // The sight ray is clear here, but the sentry faces away.
-                if (FMath::Abs(Pos.Z-409.)<5.)
-                    Exposed |= Guard->HasSight(this) && bCrouchedStance;
+                // The upper rungs are still concealed. The rear takedown is
+                // possible because the sentry looks away during the pull-over.
+                if (!LadderExit && FMath::Abs(Pos.Z-409.)<5.)
+                {
+                    bSampledApproach = true;
+                    Hidden &= !Guard->HasSight(this) && bCrouchedStance;
+                }
+                if (LadderExit>0) Exposed |= Guard->HasSight(this) && bCrouchedStance;
                 Drive(1.f);
                 return;
             }
             Drive(0.f);
-            Check(Exposed && Quiet && Contains(Pos) && GetDistanceTo(Guard.Get())<=OrcenTuning().StealthReach &&
-                GetStealthTarget()==Guard.Get(),TEXT("crouched exit offers a normal rear takedown immediately"));
+            Check(bSampledApproach && Hidden && Exposed && Quiet && Contains(Pos) &&
+                GetDistanceTo(Guard.Get())<=OrcenTuning().StealthReach && GetStealthTarget()==Guard.Get(),
+                TEXT("the upper rungs hide the climber until dismount, then the quiet exit offers a rear takedown"));
             Tap(EKeys::Gamepad_RightShoulder);
             Since=Now;
             Phase=5;
@@ -504,6 +585,16 @@ void AOrcenFighter::RunTraversalTest()
     const float Dt=GetWorld()->GetDeltaSeconds();
     bSafe &= FVector::Dist(Pos,Last)<1500.*Dt+4.;
     Last=Pos;
+    if (Trial==2 && !bFell && (IsClimbing() || IsAirborne()))
+    {
+        const auto* PlayerCapsule=GetCapsuleComponent();
+        const auto* GuardCapsule=Guard->GetCapsuleComponent();
+        const double CombinedRadius=PlayerCapsule->GetScaledCapsuleRadius()+GuardCapsule->GetScaledCapsuleRadius();
+        const double CombinedAxis=PlayerCapsule->GetScaledCapsuleHalfHeight()+GuardCapsule->GetScaledCapsuleHalfHeight()-CombinedRadius;
+        FVector Gap=Pos-Guard->GetActorLocation();
+        Gap.Z=FMath::Max(0.,FMath::Abs(Gap.Z)-CombinedAxis);
+        bLandingPawnClear &= Gap.Size()>=CombinedRadius-.2;
+    }
     if (IsClimbing())
     {
         if (bStairTakeoff && !bStarted)
@@ -753,6 +844,11 @@ void AOrcenFighter::RunTraversalTest()
     {
         if (!bFell)
         {
+            if (Trial==2)
+            {
+                Check(bLandingPawnClear,TEXT("vault takeoff and release clear the guard's capsule"));
+                Guard->SetActorLocation({1550,0,98.15});
+            }
             Tap(EKeys::LeftAlt);
             Tap(EKeys::SpaceBar);
         }
@@ -807,7 +903,6 @@ void AOrcenFighter::RunTraversalTest()
             !StairSide(Pos) && FMath::IsNearlyEqual(Pos.Z,GalleryStandOffset,3.),
             TEXT("vault from a stair tread lands on the courtyard floor"));
         Check(bSafe && Now-Since<2.,TEXT("vault from a tread preserves continuous vulnerable movement and the vault timing"));
-        if (bLastTrial) { Finish(); return; }
     }
     else if (bStairVault)
     {

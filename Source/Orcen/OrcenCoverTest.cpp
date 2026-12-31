@@ -5,6 +5,7 @@
 #include "OrcenSearchCoverage.h"
 #include "OrcenVisuals.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -21,7 +22,8 @@ void AOrcenFighter::RunLowCoverTest()
         Setup, StandAtDesk, EnterDesk, InDesk, DeskPursuit, LeaveDesk,
         StandAtTunnel, EnterTunnel, InTunnel, ExitEast, StandEast, ReturnToTunnel,
         ExitWest, StandWest, SetTunnelFight, TunnelPursuit, TunnelKnife, ChaseOut, RouteThrough, RouteAround,
-        DeskPanelAttack, DeskAmbush, TunnelAmbush, TunnelStandDenied, TunnelAmbushExit, TunnelStandClear
+        DeskPanelAttack, DeskAmbush, TunnelAmbush, TunnelStandDenied, TunnelAmbushExit, TunnelStandClear,
+        DeskSearch
     };
     static ETrial Trial = ETrial::Setup;
     static float Started = 0.f;
@@ -37,7 +39,21 @@ void AOrcenFighter::RunLowCoverTest()
     static double GuardLateralTravel = 0.;
     static float OriginalCrouchSpeed = 0.f;
     static TWeakObjectPtr<AOrcenFighter> Observer, Follower;
+    struct FTunnelView
+    {
+        FVector Eye, Pawn;
+        FRotator View;
+        uint8 Crossings = 0;
+        double LargestInsideShift = 0.;
+        double ShortestFollow = DBL_MAX;
+        bool bSampled = false, bClear = true, bStableInside = true;
+        bool bRoomEastbound = false, bRoomWestbound = false;
+    };
+    static FTunnelView TunnelView;
     const FVector WestMouth(-1990.,1160.,98.15), EastMouth(-1300.,1160.,98.15);
+    const FVector DeskCell(-1960.,-880.,98.), DeskApproach(-2108.,-765.,98.15);
+    const FVector DeskEntryStart(-2150.,-880.,98.15);
+    constexpr double TunnelEdges[] = {-1815.,-1485.};
     constexpr float InvestigationSpeed = 210.f, SlowCrouch = 60.f;
 
     UWorld* World = GetWorld();
@@ -87,6 +103,14 @@ void AOrcenFighter::RunLowCoverTest()
         Guard.Home = Guard.PatrolEnd = Point;
         Guard.HomeFacing = Guard.GetActorRotation();
     };
+    auto StartDeskEntry = [&]()
+    {
+        Observer->SetActorTickEnabled(false);
+        PostGuard(*Observer,{-950.,0.,98.15},0.);
+        Place(DeskEntryStart);
+        Send(EKeys::W,IE_Pressed);
+        Next(ETrial::StandAtDesk);
+    };
     const bool bRouteTrial = Trial == ETrial::RouteThrough || Trial == ETrial::RouteAround;
     const float Timeout = bRouteTrial ? 12.f :
         (Trial == ETrial::DeskPursuit || Trial == ETrial::ChaseOut ? 7.f : 4.f);
@@ -103,9 +127,73 @@ void AOrcenFighter::RunLowCoverTest()
         return;
     }
 
+    const FVector Eye = PC->PlayerCameraManager->GetCameraLocation();
+    const auto EyeProbe = FCollisionShape::MakeSphere(Boom->ProbeSize-1.f);
+    const FVector EyeOffset = Eye-Pos;
+    const FRotator CameraRotation = PC->PlayerCameraManager->GetCameraRotation();
+    const FVector ViewForward = CameraRotation.Vector().GetSafeNormal2D();
+    constexpr double FollowDistance = 70.;
+    const double Behind = -EyeOffset.Dot(ViewForward);
+    auto HasFollowRoom = [&]()
+    {
+        const FVector Pivot = Pos + FVector(0.,0.,OrcenCover::CrouchedEyeOffset);
+        const FVector BehindPivot = Pivot - ViewForward*(FollowDistance+Boom->ProbeSize);
+        return !World->SweepTestByChannel(Pivot,BehindPivot,FQuat::Identity,ECC_Camera,EyeProbe);
+    };
+    // Ignore the staged teleport into this trial. Then sample the actual
+    // view continuously across both ends, including the reversals outside.
+    if (Trial >= ETrial::StandAtTunnel && Trial <= ETrial::StandWest &&
+        (Trial != ETrial::StandAtTunnel || Age >= .12f))
+    {
+        auto DeepInside = [&](FVector At)
+        {
+            return At.X >= TunnelEdges[0]+75. && At.X <= TunnelEdges[1]-75.;
+        };
+        const bool bOverlaps = World->OverlapBlockingTestByChannel(Eye,FQuat::Identity,ECC_Camera,EyeProbe);
+        const bool bCrossesSolid = TunnelView.bSampled && !Eye.Equals(TunnelView.Eye,.01) &&
+            World->SweepTestByChannel(TunnelView.Eye,Eye,FQuat::Identity,ECC_Camera,EyeProbe);
+        if (TunnelView.bClear && (bOverlaps || bCrossesSolid))
+            UE_LOG(LogTemp,Display,TEXT("Tunnel camera collision at %s from %s, player %s, overlaps %d swept %d"),
+                *Eye.ToString(),*TunnelView.Eye.ToString(),*Pos.ToString(),bOverlaps,bCrossesSolid);
+        TunnelView.bClear &= !bOverlaps && !bCrossesSolid;
+        if (TunnelView.bSampled)
+        {
+            for (int32 I=0; I<UE_ARRAY_COUNT(TunnelEdges); ++I)
+            {
+                const bool bEast = Pos.X >= TunnelEdges[I];
+                if (bEast != (TunnelView.Pawn.X >= TunnelEdges[I]))
+                    TunnelView.Crossings |= uint8(1 << (2*I + (bEast ? 0 : 1)));
+            }
+            if (DeepInside(Pos) && DeepInside(TunnelView.Pawn))
+            {
+                const double Shift = FVector::Dist(EyeOffset,TunnelView.Eye-TunnelView.Pawn);
+                const double Limit = 10. + 400.*World->GetDeltaSeconds();
+                if (Shift > Limit && Shift > TunnelView.LargestInsideShift)
+                    UE_LOG(LogTemp,Display,TEXT("Tunnel camera jump at %.3f s in trial %d: %.2f cm (limit %.2f); player %s -> %s; camera %s -> %s; view %s -> %s"),
+                        Time,int32(Trial),Shift,Limit,*TunnelView.Pawn.ToString(),*Pos.ToString(),
+                        *TunnelView.Eye.ToString(),*Eye.ToString(),*TunnelView.View.ToString(),*CameraRotation.ToString());
+                TunnelView.LargestInsideShift = FMath::Max(TunnelView.LargestInsideShift,Shift);
+                TunnelView.bStableInside &= Shift <= Limit;
+            }
+        }
+        if (DeepInside(Pos) && bCrouchedStance && HasFollowRoom())
+        {
+            TunnelView.ShortestFollow = FMath::Min(TunnelView.ShortestFollow,Behind);
+            TunnelView.bRoomEastbound |= GetVelocity().X > 80.;
+            TunnelView.bRoomWestbound |= GetVelocity().X < -80.;
+        }
+        TunnelView.Eye = Eye;
+        TunnelView.Pawn = Pos;
+        TunnelView.View = CameraRotation;
+        TunnelView.bSampled = true;
+    }
+
     switch (Trial)
     {
     case ETrial::Setup:
+    {
+        AOrcenFighter* PassingSentry = nullptr;
+        AOrcenFighter* FriendlyCaster = nullptr;
         for (TActorIterator<AOrcenFighter> It(World); It; ++It)
         {
             if (It->GuardId == 1 || It->GuardId == 2)
@@ -114,25 +202,225 @@ void AOrcenFighter::RunLowCoverTest()
                 It->SetActorTickEnabled(false);
                 It->GetCharacterMovement()->StopMovementImmediately();
             }
+            else if (It->GuardId == 6)
+            {
+                PassingSentry = *It;
+                It->SetActorTickEnabled(false);
+            }
+            else if (It->GuardId == 4)
+            {
+                FriendlyCaster = *It;
+                It->SetActorTickEnabled(false);
+            }
             else if (It->Kind) It->Destroy();
         }
-        if (!Observer.IsValid() || !Follower.IsValid())
+        if (!Observer.IsValid() || !Follower.IsValid() || !PassingSentry || !FriendlyCaster)
         {
             Check(false,TEXT("the demo guards are available"));
             Finish();
             return;
         }
-        Place({-2150,-880,98.15});
-        Send(EKeys::W,IE_Pressed);
-        Next(ETrial::StandAtDesk);
+        // 13:44:37. The player stays crouched at the same point while
+        // Sentry II passes the north panel, then looks through the opening.
+        Place({-1946.393,-877.859,98.15},-161.3);
+        GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+        SetCrouchedStance(true);
+        auto* Visuals = FindComponentByClass<UOrcenVisuals>();
+        Visuals->TickComponent(.25f,LEVELTICK_All,nullptr);
+        FVector Chest, Head;
+        if (IsUnderLowCover() && Visuals->LowPose(Chest,Head))
+        {
+            struct FPass
+            {
+                double Time;
+                FVector Position, Velocity;
+                double Yaw;
+                bool bThroughOpening = false;
+            };
+            const FPass Pass[] = {
+                {63.0343,{-1758.610,-660.118,98.15},{-222.499,75.626,0.},161.23},
+                {63.1357,{-1781.166,-652.451,98.15},{-222.499,75.626,0.},161.23},
+                {63.2356,{-1803.401,-644.893,98.15},{-222.499,75.626,0.},161.23},
+                {65.0615,{-2130.122,-589.624,98.15},{72.133,-223.656,0.},-135.31},
+                {65.5695,{-2098.484,-686.582,98.15},FVector::ZeroVector,-51.51,true}
+            };
+            const auto Params = OrcenCoverage::SightQuery(World);
+            const FVector Crown = Head+FVector(0.,0.,10.);
+            const auto HitsNorthPanel = [](const FHitResult& Hit)
+            {
+                return Hit.IsValidBlockingHit() && Hit.ImpactPoint.X >= -2010.5 && Hit.ImpactPoint.X <= -1881.5 &&
+                    Hit.ImpactPoint.Y >= -818.5 && Hit.ImpactPoint.Y <= -807.5 &&
+                    Hit.ImpactPoint.Z < OrcenCover::CrouchedClearance+3.;
+            };
+            const FOrcenTuning& VisionTuning = OrcenTuning();
+            bool bPanelShielded = true;
+            for (const FPass& Sample : Pass)
+            {
+                PostGuard(*PassingSentry,Sample.Position,Sample.Yaw);
+                PassingSentry->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+                PassingSentry->GetCharacterMovement()->Velocity = Sample.Velocity;
+                PassingSentry->bSearching = PassingSentry->bFanningOut = true;
+                PassingSentry->SearchRemaining = 4.f;
+                const auto Perception = PassingSentry->SensePlayer(this);
+                const FVector SentryEye = Sample.Position+FVector(0.,0.,50.);
+                FHitResult ChestHit, CrownHit;
+                const bool bChestBlocked = World->LineTraceSingleByChannel(ChestHit,SentryEye,Chest,ECC_Visibility,Params);
+                const bool bCrownBlocked = World->LineTraceSingleByChannel(CrownHit,SentryEye,Crown,ECC_Visibility,Params);
+                PassingSentry->UpdateEnemy(.1f,this);
+                UE_LOG(LogTemp,Display,TEXT("Desk sight replay %.4f rate %.2f focused %d, chest %s, crown %s, awareness %.3f"),
+                    Sample.Time,Perception.SightRate,Perception.bFocused,
+                    bChestBlocked ? *ChestHit.ImpactPoint.ToString() : TEXT("clear"),
+                    bCrownBlocked ? *CrownHit.ImpactPoint.ToString() : TEXT("clear"),PassingSentry->Awareness);
+                if (Sample.bThroughOpening)
+                {
+                    Check(Perception.bFocused && Perception.bGlimpse && bChestBlocked && !bCrownBlocked &&
+                        PassingSentry->Awareness > 0.f && PassingSentry->Awareness < 1.f && !PassingSentry->bHasContact,
+                        TEXT("the player becomes a head-only sighting through the desk opening"));
+                }
+                else bPanelShielded &= FMath::IsNearlyEqual(Perception.SightRate,VisionTuning.PeripheralSightRate) &&
+                    !Perception.bFocused && !Perception.IsVisible() && HitsNorthPanel(ChestHit) &&
+                    HitsNorthPanel(CrownHit) && PassingSentry->Awareness == 0.f;
+            }
+            Check(bPanelShielded,TEXT("the north desk panel hides the player throughout the peripheral pass"));
+        }
+        else Check(false,TEXT("the captured crouched pose fits under the writing desk"));
+
+        {
+            // 15:05:42. Sentry II took four cuts without recognizing the
+            // player or taking the open line around the desk's west corner.
+            TGuardValue<float> NoCalls(OrcenTuning().AlertRadius,0.f);
+            const FVector SentryPoint(-2042.036,-762.229,98.15);
+            const FVector KnifePoint(-2000.524,-857.001,98.15), BehindPanel(-1946.,-857.001,98.15);
+            constexpr double SentryYaw = -66.35, KnifeYaw = 93.54;
+            const float HealthBeforeReplay = HP;
+            const auto PlacePlayer = [&](FVector At)
+            {
+                Place(At,KnifeYaw);
+                SetCrouchedStance(true);
+                Visuals->TickComponent(.25f,LEVELTICK_All,nullptr);
+            };
+            PostGuard(*PassingSentry,SentryPoint,SentryYaw);
+            PassingSentry->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+            PassingSentry->HP = PassingSentry->MaxHP;
+            PassingSentry->bRecognizedPlayer = false;
+            PassingSentry->Awareness = 0.f;
+            SetAction(EOrcenAction::Idle);
+            PlacePlayer(KnifePoint);
+            RecentAmbushTarget.Reset();
+            Check(IsUnderLowCover() && !PassingSentry->IsUnderLowCover() &&
+                PassingSentry->HasMeleePath(this) && GetDistanceTo(PassingSentry)<PassingSentry->Reach() &&
+                !GetStealthTarget(),TEXT("the captured desk positions permit a normal cut across the open corner"));
+
+            FriendlyCaster->BoltLocation = SentryPoint+FVector(-240.,0.,45.);
+            FriendlyCaster->BoltVelocity = FVector(1000.,0.,0.);
+            FriendlyCaster->BoltDamage = 8.f;
+            FriendlyCaster->BoltTime = 1.f;
+            FriendlyCaster->StepMagic(.30f);
+            Check(FMath::IsNearlyEqual(PassingSentry->HP,PassingSentry->MaxHP-8.f) &&
+                !PassingSentry->bRecognizedPlayer && !PassingSentry->bHasContact && !PassingSentry->bAlerted,
+                TEXT("an actual friendly caster bolt wounds the sentry without identifying the player"));
+            FriendlyCaster->Destroy();
+
+            PostGuard(*PassingSentry,SentryPoint,SentryYaw);
+            PassingSentry->HP = PassingSentry->MaxHP;
+            PassingSentry->bRecognizedPlayer = false;
+            PassingSentry->Awareness = 0.f;
+            Attack();
+            Advance(OrcenTuning().KnifeWindup+.025f,this);
+            Check(PassingSentry->IsAlive() && FMath::IsNearlyEqual(PassingSentry->HP,PassingSentry->MaxHP-OrcenTuning().KnifeDamage) &&
+                PassingSentry->bRecognizedPlayer && PassingSentry->Awareness==1.f && PassingSentry->bHasContact &&
+                PassingSentry->LastSeenLocation().Equals(KnifePoint,.1) && IsUnderLowCover(),
+                TEXT("a surviving sentry recognizes the actual knife hit before another perception tick"));
+
+            PlacePlayer(BehindPanel);
+            PassingSentry->Advance(.19f,this);
+            PassingSentry->UpdateEnemy(.02f,this);
+            Check(!PassingSentry->HasSight(this) && !PassingSentry->HasMeleePath(this) && PassingSentry->bRecognizedPlayer &&
+                !PassingSentry->bHasContact && !PassingSentry->IsWindup() && PassingSentry->LastSeenLocation().Equals(KnifePoint,.1) &&
+                HP==HealthBeforeReplay, TEXT("recognition does not track or attack the player through the desk panel"));
+
+            PlacePlayer(KnifePoint);
+            bool bBeganSwing = false, bStayedUnder = true;
+            for (int32 I=0; I<50 && HP==HealthBeforeReplay; ++I)
+            {
+                PassingSentry->UpdateEnemy(.02f,this);
+                bBeganSwing |= PassingSentry->IsWindup();
+                PassingSentry->Advance(.02f,this);
+                bStayedUnder &= bCrouchedStance && IsUnderLowCover();
+            }
+            UE_LOG(LogTemp,Display,TEXT("Desk retaliation guard %s position %s contact %d windup %d player HP %.1f -> %.1f"),
+                *PassingSentry->ActionName(),*PassingSentry->GetActorLocation().ToString(),PassingSentry->bHasContact,
+                bBeganSwing,HealthBeforeReplay,HP);
+            Check(bBeganSwing && bStayedUnder && FMath::IsNearlyEqual(HP,HealthBeforeReplay-OrcenTuning().Enemies[0].Damage),
+                TEXT("the sentry starts and lands a counterattack from open knife reach while the player stays beneath the desk"));
+            HP = HealthBeforeReplay;
+            SetAction(EOrcenAction::Idle);
+            CameraKick = 0.f;
+        }
+        PassingSentry->Destroy();
+        Place({2200.,1450.,98.15});
+        SetCrouchedStance(false);
+
+        // The captured guard stopped off-axis at the west opening. Give
+        // the real coverage grid just one reachable dot beneath the desk.
+        const FVector Rear(-1750.,-880.,98.15);
+        PostGuard(*Observer,Rear,180.);
+        Observer->Investigate(DeskCell);
+        Observer->bFanningOut = true;
+        Observer->SearchLimit = 340.f;
+        Observer->SearchRemaining = 4.f;
+        Observer->ResizeSearchCoverage();
+        auto& Map = Observer->SearchCoverage;
+        const int32 Missing = Map.Points.IndexOfByKey(DeskCell);
+        Check(Missing != INDEX_NONE,TEXT("the writing desk has a walkable coverage cell beneath it"));
+        if (Missing == INDEX_NONE)
+        {
+            StartDeskEntry();
+            break;
+        }
+        for (int32& Cell : Map.Visible)
+            if (Cell != OrcenCoverage::Blocked) Cell = Observer->GuardId;
+        Map.Visible[Missing] = 0;
+
+        const auto Sight = OrcenCoverage::SightQuery(World);
+        Observer->RecordSearchCoverage(.12f);
+        Check(!OrcenCoverage::OpenView(World,Rear,DeskCell,Sight) && !Observer->SearchCellSeen(DeskCell),
+            TEXT("the rear panel hides the desk's last unseen search cell from a guard facing it"));
+        Observer->SetActorLocationAndRotation(DeskApproach,FRotator(0.,90.,0.));
+        Observer->RecordSearchCoverage(.12f);
+        Check(OrcenCoverage::OpenView(World,DeskApproach,DeskCell,Sight) && !Observer->SearchCellSeen(DeskCell),
+            TEXT("the off-axis opening has a clear ray but the guard must turn to see the cell"));
+
+        Observer->SearchGoal = DeskApproach;
+        Observer->SearchLeg = 0;
+        Observer->SetActorTickEnabled(true);
+        Next(ETrial::DeskSearch);
         break;
+    }
+    case ETrial::DeskSearch:
+    {
+        const bool bSeen = Observer->SearchCellSeen(DeskCell);
+        if (!bSeen && Age < 1.5f) break;
+        Check(bSeen && FVector::Dist2D(Observer->GetActorLocation(),DeskApproach) <= 90. &&
+            OrcenCoverage::OpenView(World,Observer->GetActorLocation(),DeskCell,OrcenCoverage::SightQuery(World)),
+            TEXT("live search clears the last desk cell with a turn or short adjustment at the opening"));
+        StartDeskEntry();
+        break;
+    }
     case ETrial::StandAtDesk:
+    {
         if (Age < .65f) break;
-        Check(!bCrouchedStance && Pos.X > -2120. && Pos.X < -2065. && FMath::Abs(GetVelocity().X) < 5.,
+        const FVector UnderRoof(DeskCell.X,DeskEntryStart.Y,DeskEntryStart.Z);
+        FHitResult Roof;
+        const bool bRoofHit = World->SweepSingleByObjectType(Roof,DeskEntryStart,UnderRoof,FQuat::Identity,
+            FCollisionObjectQueryParams(OrcenCover::LowRoof),GetCapsuleComponent()->GetCollisionShape());
+        Check(bRoofHit && !Roof.bStartPenetrating && !bCrouchedStance &&
+            FVector::Dist2D(Pos,Roof.Location) < 8. && FMath::Abs(GetVelocity().X) < 5.,
             TEXT("walking upright stops at the open side of the desk"));
         Tap(EKeys::C);
         Next(ETrial::EnterDesk);
         break;
+    }
     case ETrial::EnterDesk:
         if (Pos.X < -1938.) break;
         Check(bCrouchedStance && IsUnderLowCover() && GetVelocity().X > Sneak * .8,
@@ -220,10 +508,9 @@ void AOrcenFighter::RunLowCoverTest()
             Started = Time;
             break;
         }
-        const FVector Eye = PC->PlayerCameraManager->GetCameraLocation();
-        const FCollisionShape Probe = FCollisionShape::MakeSphere(Boom->ProbeSize-1.f);
-        Check(Pos.X-Eye.X > 70. && !World->OverlapBlockingTestByChannel(Eye,FQuat::Identity,ECC_Camera,Probe),
-            TEXT("the tunnel camera keeps usable distance behind the player without clipping into stone"));
+        Check(HasFollowRoom() && Behind >= FollowDistance &&
+            !World->OverlapBlockingTestByChannel(Eye,FQuat::Identity,ECC_Camera,EyeProbe),
+            TEXT("the stationary tunnel view follows behind the crouched player without clipping into stone"));
         Check(!CanClimb(), TEXT("the tunnel ceiling does not offer a climb prompt from beneath"));
         Send(EKeys::W,IE_Pressed);
         Next(ETrial::ExitEast);
@@ -265,6 +552,14 @@ void AOrcenFighter::RunLowCoverTest()
         if (Pos.X > -1960.) break;
         Check(!bCrouchedStance && GetVelocity().X < -Sneak * 1.25f,
             TEXT("standing restores normal walking after the west exit"));
+        UE_LOG(LogTemp,Display,TEXT("Tunnel camera transitions %u, shortest clear follow %.1f cm, largest deep offset change %.2f cm"),
+            unsigned(TunnelView.Crossings),TunnelView.ShortestFollow==DBL_MAX ? -1. : TunnelView.ShortestFollow,
+            TunnelView.LargestInsideShift);
+        Check(TunnelView.Crossings==0xF && TunnelView.bClear,
+            TEXT("the camera stays clear as the player crosses each tunnel opening in both directions"));
+        Check(TunnelView.bRoomEastbound && TunnelView.bRoomWestbound &&
+            TunnelView.ShortestFollow >= FollowDistance && TunnelView.bStableInside,
+            TEXT("the moving third-person view follows at a stable distance where the tunnel has room"));
         Send(EKeys::S,IE_Released);
         Place({-1360,1160,98.15},180.);
         PostGuard(*Observer, {-1950,1160,98.15}, 0.);
@@ -672,7 +967,7 @@ void AOrcenFighter::RunCoverTest()
         Place(Heavy,Report,-19.13);
         Place(this,Report,0.);
         Heavy->Alert(this);
-        Place(this,{-2220,1450,98},0.);
+        Place(this,{2200,1450,98},0.);
         Heavy->SearchHeading = FVector(.945,-.328,0.).GetSafeNormal();
         const float NormalTime = OrcenTuning().SearchTime;
         OrcenTuning().SearchTime = Available;
@@ -719,13 +1014,15 @@ void AOrcenFighter::RunCoverTest()
     {
         static bool bClimbed = false;
         bClimbed |= Heavy->IsOnLadder();
-        if (ElapsedTime < 14.f && !(Heavy->bScanning && Heavy->SearchCoverageCount()==Walkable)) return;
-        UE_LOG(LogTemp,Display,TEXT("Cover gallery %d gaps, %.2fs at %s toward %s, %d/%d seen"),
-            Gaps,ElapsedTime,*Pos.ToString(),*Heavy->SearchDestination().ToString(),Heavy->SearchCoverageCount(),Walkable);
-        Check(bClimbed && Heavy->bScanning && OrcenGallery::Contains(Pos) && Heavy->SearchCoverageCount()==Walkable &&
+        const bool bFirstPassComplete = Heavy->SearchCoveragePass() > 1 || Heavy->SearchCoverageCount()==Walkable;
+        const bool bObservedFromGallery = bClimbed && OrcenGallery::Contains(Pos) && bFirstPassComplete;
+        if (ElapsedTime < 14.f && !bObservedFromGallery) return;
+        UE_LOG(LogTemp,Display,TEXT("Cover gallery %d gaps, %.2fs at %s toward %s, %d/%d seen, scanning=%d"),
+            Gaps,ElapsedTime,*Pos.ToString(),*Heavy->SearchDestination().ToString(),Heavy->SearchCoverageCount(),Walkable,Heavy->bScanning);
+        Check(bObservedFromGallery &&
             Heavy->LastSeenLocation().Equals(Report,1.) && !Heavy->bHasContact &&
             FMath::IsNearlyEqual(Heavy->SearchSecondsLeft()+ElapsedTime,Available,.1f),
-            TEXT("heavy climbs and scans the remaining gallery cells on the original deadline"));
+            TEXT("heavy climbs and observes the remaining gallery cells on the original deadline"));
         if (Stage == 3)
         {
             bClimbed = false;
@@ -736,16 +1033,18 @@ void AOrcenFighter::RunCoverTest()
     // Recruit one guard at a time. Compare real fixed points in the central
     // aisle, including an unchecked one near the checked part of the grid.
     FOrcenTuning& T = OrcenTuning();
-    const float Base = T.SearchRadius, Sight = T.SightDistance;
+    const float Base = T.SearchRadius;
     const FVector Center(0,0,98), Near(500,0,98), Unseen(700,0,98), Outer(1800,0,98);
     Place(Heavy, Center, 0.);
     Place(this, Center, 0.);
     Heavy->Alert(this);
     Place(this, {-2220,1450,98}, 0.);
-    T.SightDistance = 610.f;
-    Heavy->UpdateEnemy(.3f,this);
-    for (int32 I = 0; I < 24; ++I) Heavy->RecordSearchCoverage(.12f);
-    T.SightDistance = Sight;
+    {
+        TGuardValue<float> NormalRange(T.SightDistance,610.f);
+        TGuardValue<float> LongRange(T.LongSightDistance,610.f);
+        Heavy->UpdateEnemy(.3f,this);
+        for (int32 I = 0; I < 24; ++I) Heavy->RecordSearchCoverage(.12f);
+    }
     Check(Base == 1000.f && Heavy->CoverageRadius() == Base && Heavy->SearchCellSeen(Near) &&
         !Heavy->SearchCellSeen(Unseen),TEXT("solo starts at ten metres with real sight samples"));
     Heavy->AdvanceSearchClock(.6f);

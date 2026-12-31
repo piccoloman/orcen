@@ -4,6 +4,7 @@
 #if !UE_BUILD_SHIPPING
 
 #include "OrcenRecorder.h"
+#include "OrcenVision.h"
 #include "Components/PoseableMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
@@ -221,9 +222,12 @@ void AOrcenFighter::RunCombatTest()
         Expect(Heavy->bAlerted && !Heavy->IsListening() && Heavy->LastKnown.Equals(GetActorLocation()),
             TEXT("an unchanged sighting does not make a pursuing guard pause repeatedly"));
         const FVector Confirmed = Sentry->LastKnown;
-        SetActorLocation(S + FVector(1900,0,0));
+        // Cross behind the west pier while still within the sentry's cone.
+        SetActorLocation(S + FVector(595,900,0));
         Sentry->UpdateEnemy(.1f, this);
-        Expect(!Sentry->bHasContact && Sentry->LastKnown.Equals(Confirmed), TEXT("lost target is not tracked"));
+        Expect(OrcenVision::Evaluate(Sentry->GetActorForwardVector(),GetActorLocation()-S).bFocused &&
+            !Sentry->HasSight(this) && !Sentry->bHasContact && Sentry->LastKnown.Equals(Confirmed),
+            TEXT("a target hidden by the west pier is not tracked"));
         SetActorLocation(S + FVector(400,0,0));
         Sentry->UpdateEnemy(.1f, this);
         Expect(Sentry->bHasContact && Heavy->IsListening() && Heavy->LastKnown.Equals(Confirmed),

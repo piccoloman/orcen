@@ -1,6 +1,7 @@
 #include "OrcenFighter.h"
 
 #if !UE_BUILD_SHIPPING
+#include "OrcenVision.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -64,10 +65,13 @@ void AOrcenFighter::RunDetectionTest()
         Place(G[1],{1100.,-300.,98.15},180.);
         Place(G[5],{300.,725.,98.15},-35.);
         Place(G[6],{850.,-150.,98.15},13.);
-        Place(G[7],{1520.,210.,98.15},-42.);
-        const float Sight=OrcenTuning().SightDistance;
-        Check(G[3]->GetDistanceTo(G[4])>Sight && G[2]->GetDistanceTo(G[4])<Sight &&
-            G[2]->GetDistanceTo(this)>Sight && !G[5]->HasSight(this) && G[6]->HasSight(this),
+        Place(G[7],{1520.,210.,98.15},-36.);
+        const auto InView = [](const AOrcenFighter* Guard, const AOrcenFighter* Target)
+        {
+            return OrcenVision::Evaluate(Guard->GetActorForwardVector(),Target->GetActorLocation()-Guard->GetActorLocation()).Rate>0.f;
+        };
+        Check(!InView(G[3],G[4]) && InView(G[2],G[4]) && !InView(G[2],this) &&
+            !G[5]->HasSight(this) && G[6]->HasSight(this) && InView(G[7],this) && !InView(G[7],G[4]),
             TEXT("kill witnesses staged across the sight limit and behind the pier"));
         Attack();
         Advance(OrcenTuning().TakedownDuration*TakedownImpactFraction-.01f,this);
@@ -120,6 +124,271 @@ void AOrcenFighter::RunDetectionTest()
         {
             G[I]->SetActorTickEnabled(false);
             Place(G[I],{2000.,I*110.,98.15},0.);
+        }
+        {
+            using namespace OrcenVision;
+            const FOrcenTuning Defaults;
+            const auto Matches = [&](ECone Cone, float Distance, float Angle, float Rate)
+            {
+                const auto Values = GetCone(Cone,Defaults);
+                return Values.Distance==Distance && Values.Angle==Angle && Values.Rate==Rate;
+            };
+            Check(Matches(ECone::Normal,1450.f,135.f,1.f) && Matches(ECone::Long,2400.f,30.f,.6f) &&
+                Matches(ECone::Peripheral,500.f,160.f,.75f) && Matches(ECone::Close,150.f,180.f,1.f),
+                TEXT("the four vision cones expose independent default ranges, angles and recognition rates"));
+            const auto AimAt = [](double Distance, double Degrees) { return FRotator(0.,Degrees,0.).Vector()*Distance; };
+            const auto IsView = [&](double Distance, double Degrees, float Rate, bool bFocused)
+            {
+                const auto View = Evaluate(FVector::ForwardVector,AimAt(Distance,Degrees),Defaults);
+                return View.Rate==Rate && View.bFocused==bFocused;
+            };
+            Check(IsView(1449.,65.,1.f,true) && IsView(1451.,65.,0.f,false) && IsView(1200.,69.,0.f,false),
+                TEXT("normal vision ends at its own distance and angle"));
+            Check(IsView(2399.,14.,.6f,false) && IsView(2401.,14.,0.f,false) && IsView(1800.,16.,0.f,false),
+                TEXT("long vision stays narrow and detects more slowly beyond normal range"));
+            Check(IsView(499.,79.,.75f,false) && IsView(501.,79.,0.f,false) && IsView(300.,81.,0.f,false),
+                TEXT("peripheral vision extends wider than normal only at short range"));
+            Check(IsView(149.,89.,1.f,true) && IsView(151.,89.,0.f,false) && IsView(120.,91.,0.f,false),
+                TEXT("close focused vision reaches almost to either shoulder without seeing behind"));
+            const FVector Above(0.,0.,100.);
+            Check(Evaluate(FVector::ForwardVector,FVector(2200.,0.,800.),Defaults).Rate==.6f &&
+                Evaluate(FVector::ForwardVector,FVector(2200.,0.,1100.),Defaults).Rate==0.f &&
+                Evaluate(FVector::ForwardVector,AimAt(140.,89.)+Above,Defaults).Rate==0.f &&
+                Evaluate(FVector::ForwardVector,AimAt(495.,79.)+Above,Defaults).Rate==0.f &&
+                Evaluate(FVector::ForwardVector,AimAt(1449.,65.)+Above,Defaults).Rate==0.f,
+                TEXT("vertical separation counts toward the actual three-dimensional cone range"));
+            FOrcenTuning Tuned = Defaults;
+            Tuned.SightRate = .4f;
+            Tuned.CloseSightRate = .5f;
+            Tuned.PeripheralSightRate = 1.4f;
+            const auto Overlap = Evaluate(FVector::ForwardVector,AimAt(120.,0.),Tuned);
+            Check(IsView(120.,0.,1.f,true) && Overlap.Rate==1.4f && Overlap.bFocused &&
+                Evaluate(FVector::ForwardVector,AimAt(450.,75.),Tuned).Rate==1.4f &&
+                !Evaluate(FVector::ForwardVector,AimAt(450.,75.),Tuned).bFocused,
+                TEXT("overlapping cones take only the highest tuned rate and preserve independent focus"));
+        }
+        {
+            // Use actual perception in the open central aisle, with the
+            // observer in recovery so they don't turn into another cone.
+            auto* Probe = G[3];
+            const FTransform Saved = Probe->GetActorTransform();
+            const FVector Eye(-1680.,0.,98.15), Long(220.,0.,98.15);
+            const FVector Peripheral(-1380.,0.,98.15), Normal(-900.,0.,98.15), Near(-1560.,0.,98.15);
+            const auto Observe = [&](FVector At, FVector Seen, double Yaw, float Dt)
+            {
+                Place(Probe,At,Yaw);
+                Probe->SetAction(EOrcenAction::Recovery,2.f);
+                Place(this,Seen,0.);
+                Probe->UpdateEnemy(Dt,this);
+            };
+            const auto Progress = [&](float Expected)
+            {
+                return FMath::IsNearlyEqual(Probe->DetectionProgress(),Expected,.001f) &&
+                    !Probe->bRecognizedPlayer && !Probe->bHasContact;
+            };
+            TGuardValue<float> NoCalls(OrcenTuning().AlertRadius,0.f);
+            bCrouchedStance = false;
+            Observe(Eye,Long,0.,.2f);
+            Check(Probe->HasSight(this) && Progress(.24f),TEXT("an unobstructed long sighting builds partial recognition at 60 percent"));
+            Observe({-780.,520.,98.15},{-420.,520.,98.15},0.,.05f);
+            Check(!Probe->HasSight(this) && Progress(0.f),TEXT("a pier resets partial recognition even inside overlapping view cones"));
+            Observe(Eye,Long,0.,.2f);
+            const bool bLong = Progress(.24f);
+            Observe(Eye,Peripheral,75.,.2f);
+            const bool bPeripheral = Progress(.54f);
+            Observe(Eye,Normal,52.,.1f);
+            const bool bNormal = Progress(.74f);
+            Observe(Eye,Near,86.,.05f);
+            const bool bClose = Progress(.84f);
+            Observe(Eye,Near,0.,.05f);
+            Check(bLong && bPeripheral && bNormal && bClose && Progress(.94f),
+                TEXT("recognition carries across all four cones without stacking in their shared area"));
+            Observe(Eye,Near,0.,.031f);
+            Check(Probe->bRecognizedPlayer && Probe->bHasContact && Probe->LastSeenLocation().Equals(Near,.1),
+                TEXT("the accumulated live exposure eventually identifies the player"));
+            Observe(Eye,Near,180.,.05f);
+            Check(!Probe->bHasContact && Probe->bRecognizedPlayer && Probe->DetectionProgress()==0.f &&
+                Probe->LastSeenLocation().Equals(Near,.1),TEXT("leaving every cone breaks visual contact and preserves only the last sighting"));
+            Probe->EndSearch();
+            Probe->bRecognizedPlayer = false;
+            Probe->Awareness = 0.f;
+            {
+                TGuardValue<float> FasterLong(OrcenTuning().LongSightRate,1.4f);
+                Observe(Eye,Normal,0.,.1f);
+                Check(Progress(.28f),TEXT("live overlapping vision uses the faster customized rate only"));
+            }
+            Probe->EndSearch();
+            Probe->Awareness = 0.f;
+            constexpr double PeripheralYaw = 79.;
+            constexpr float FirstLook = .0125f;
+            const FVector PierEye(-780.,520.,98.15), PierHidden(-420.,520.,98.15);
+            const auto FacingError = [&]() { return FMath::Abs(FRotator::NormalizeAxis(Probe->GetActorRotation().Yaw)); };
+            const auto TurnedPartway = [&]()
+            {
+                const double Turn = PeripheralYaw-FacingError();
+                return Turn > .25 && Turn <= FirstLook*Probe->GuardFacingRate()+.1;
+            };
+            {
+                const FVector SavedHome = Probe->Home, SavedPatrolEnd = Probe->PatrolEnd;
+                const FRotator SavedHomeFacing = Probe->HomeFacing;
+                auto PausePatrol = [&](FVector At)
+                {
+                    Place(Probe,At,PeripheralYaw);
+                    Probe->Home = Probe->PatrolEnd = At;
+                    Probe->HomeFacing = Probe->GetActorRotation();
+                };
+                PausePatrol(Eye);
+                Place(this,Peripheral,0.);
+                Probe->UpdateEnemy(FirstLook,this);
+                Check(Probe->HasSight(this) && TurnedPartway() && Progress(.75f*FirstLook/OrcenTuning().DetectTime),
+                    TEXT("an idle patroller starts a bounded turn toward a peripheral glimpse without identifying the player"));
+                PausePatrol(PierEye);
+                Place(this,PierHidden,0.);
+                Probe->UpdateEnemy(.05f,this);
+                Check(!Probe->HasSight(this) && Progress(0.f) && FMath::IsNearlyEqual(FacingError(),PeripheralYaw,.1),
+                    TEXT("losing the view behind stone resets patrol suspicion and gives no visual turn"));
+
+                PausePatrol(Eye);
+                Place(this,Peripheral,0.);
+                float ExposureProgress = 0.f;
+                bool bTimed = true, bFocused = false;
+                for (int32 I=0; I<32 && !Probe->bHasContact; ++I)
+                {
+                    const auto View = OrcenVision::Evaluate(Probe->GetActorForwardVector(),Peripheral-Eye);
+                    ExposureProgress += .02f*View.Rate/OrcenTuning().DetectTime;
+                    bFocused |= View.bFocused;
+                    Probe->UpdateEnemy(.02f,this);
+                    if (ExposureProgress < .999f) bTimed &= Progress(ExposureProgress);
+                }
+                Check(bTimed && bFocused && ExposureProgress>=.999f && Probe->bHasContact && Probe->LastSeenLocation().Equals(Peripheral,.1),
+                    TEXT("a patroller brings the glimpse into focus but still needs uninterrupted exposure to recognize a stranger"));
+                Probe->EndSearch();
+                Probe->Home = SavedHome;
+                Probe->PatrolEnd = SavedPatrolEnd;
+                Probe->HomeFacing = SavedHomeFacing;
+                Probe->bRecognizedPlayer = false;
+                Probe->Awareness = 0.f;
+            }
+            {
+                auto* Lead = G[6];
+                const FTransform LeadPost = Lead->GetActorTransform();
+                TGuardValue<float> PartnerCallRange(OrcenTuning().AlertRadius,400.f);
+                const FVector Report = Eye+FVector(175.,0.,0.);
+                const FVector Lost = Eye-FVector(420.,0.,0.);
+                // These frame-four poses stand on the aisle. The newly
+                // spawned player can still carry falling movement mode.
+                GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+                struct FSearchSight { FVector Position; double Yaw; bool bFocused; };
+                const FSearchSight Cases[] = {
+                    {Long,0.,false}, {Peripheral,75.,false}, {Normal,52.,true}, {Near,86.,true}
+                };
+                const auto StartFamiliarSweep = [&]()
+                {
+                    Probe->LeaveSearch();
+                    Lead->LeaveSearch();
+                    Probe->bRecognizedPlayer = false;
+                    Probe->Awareness = 0.f;
+                    Place(Probe,Eye,0.);
+                    Place(Lead,Report,0.);
+                    Place(this,Report,0.);
+                    Lead->Alert(this);
+                    Observe(Eye,Report,0.,.51f);
+                    Observe(Eye,Lost,0.,.05f);
+                    Lead->UpdateEnemy(.30f,this);
+                    return Lead->SearchPartyId();
+                };
+                for (const FSearchSight& Case : Cases)
+                {
+                    const int32 SweepId = StartFamiliarSweep();
+                    const auto InCone = OrcenVision::Evaluate(FRotator(0.,Case.Yaw,0.).Vector(),Case.Position-Eye);
+                    Check(SweepId>0 && Probe->bRecognizedPlayer && Probe->bFanningOut && Probe->SearchLeader()==Lead &&
+                        Probe->LastSeenLocation().Equals(Report,.1) && Lead->LastSeenLocation().Equals(Report,.1) &&
+                        InCone.Rate>0.f && InCone.bFocused==Case.bFocused,
+                        TEXT("a familiar helper starts in a live shared sweep with the intended sight cone"));
+                    if (InCone.Rate <= 0.f) continue;
+
+                    if (Case.bFocused)
+                    {
+                        Observe(Eye,Case.Position,Case.Yaw,.005f);
+                        Check(Probe->bHasContact && Probe->LastSeenLocation().Equals(Case.Position,.1) && !Probe->IsCheckingGlimpse(),
+                            TEXT("a familiar target in focused normal or close vision confirms on the first clear frame"));
+                        continue;
+                    }
+                    const auto SharedReportIsIntact = [&]()
+                    {
+                        return !Probe->bHasContact && Probe->bFanningOut && Probe->SearchLeader()==Lead &&
+                            Probe->SearchPartyId()==SweepId && Probe->LastSeenLocation().Equals(Report,.1) &&
+                            Lead->SearchPartyId()==SweepId && Lead->LastSeenLocation().Equals(Report,.1);
+                    };
+                    Observe(Eye,Case.Position,Case.Yaw,.10f);
+                    const bool bGroundedBrief = GetCharacterMovement()->IsMovingOnGround();
+                    const bool bBriefStayedPrivate = Probe->HasSight(this) && SharedReportIsIntact() && !Probe->IsCheckingGlimpse();
+                    Observe(Eye,Lost,Case.Yaw,.01f);
+                    const bool bReportPreserved = SharedReportIsIntact();
+                    const FVector Goal = Probe->SearchDestination();
+                    const bool bLostToPrivateGlimpse = bBriefStayedPrivate && bReportPreserved && Probe->DetectionProgress()==0.f &&
+                        Probe->IsCheckingGlimpse() && Goal.Equals(Case.Position,.1);
+                    if (!bLostToPrivateGlimpse)
+                        UE_LOG(LogTemp,Display,TEXT("Outer-cone glimpse rate %.2f grounded %d private before loss %d report preserved %d "
+                            "checking %d progress %.3f glimpse goal %s active destination %s expected %s"),
+                            InCone.Rate,bGroundedBrief,bBriefStayedPrivate,bReportPreserved,Probe->IsCheckingGlimpse(),
+                            Probe->DetectionProgress(),*Probe->Glimpse.Goal.ToString(),*Goal.ToString(),*Case.Position.ToString());
+                    Check(bLostToPrivateGlimpse,
+                        TEXT("losing a brief long or peripheral sighting sends only the familiar helper to check it"));
+                    const float ConfirmDelay = OrcenTuning().SearchDetectTime/InCone.Rate;
+                    Observe(Eye,Case.Position,Case.Yaw,ConfirmDelay-.02f);
+                    Check(SharedReportIsIntact() && Probe->DetectionProgress()>0.f && Probe->DetectionProgress()<1.f,
+                        TEXT("a familiar helper still needs uninterrupted outer-cone exposure after losing sight"));
+                    Observe(Eye,Case.Position,Case.Yaw,.025f);
+                    Check(Probe->bHasContact && Probe->LastSeenLocation().Equals(Case.Position,.1) && !Probe->IsCheckingGlimpse(),
+                        TEXT("sustained long or peripheral vision confirms after the rate-adjusted search delay"));
+                }
+                const int32 TurningSweep = StartFamiliarSweep();
+                Lead->AdvanceSearchClock(1.25f);
+                Place(Probe,Eye,PeripheralYaw);
+                Place(this,Peripheral,0.);
+                Probe->UpdateEnemy(FirstLook,this);
+                Check(TurningSweep>0 && Probe->bFanningOut && Probe->bRecognizedPlayer && !Probe->bHasContact &&
+                    Probe->DetectionProgress()>0.f && TurnedPartway() && Lead->LastSeenLocation().Equals(Report,.1),
+                    TEXT("a familiar searcher turns toward the peripheral clue without snapping or replacing the shared report"));
+
+                Place(Probe,PierEye,PeripheralYaw);
+                Place(this,PierHidden,0.);
+                // Hold the planned search scan still to isolate steering
+                // due to the obscured player, independently of route facing.
+                Probe->bScanning = true;
+                Probe->ScanYaw = PeripheralYaw;
+                Probe->ScanFocus = 0.;
+                Probe->ScanDuration = .5f;
+                Probe->LegElapsed = 0.f;
+                Probe->UpdateEnemy(.02f,this);
+                Check(!Probe->HasSight(this) && !Probe->bHasContact && Probe->DetectionProgress()==0.f &&
+                    FMath::IsNearlyEqual(FacingError(),PeripheralYaw,.1) && Probe->SearchPartyId()==TurningSweep &&
+                    Lead->LastSeenLocation().Equals(Report,.1),
+                    TEXT("stone cuts off the searcher's visual turn and leaves the party report alone"));
+
+                Probe->bScanning = false;
+                Place(Probe,Eye,PeripheralYaw);
+                Place(this,Peripheral,0.);
+                bool bConfirmedInFocus = false;
+                for (int32 I=0; I<16 && !Probe->bHasContact; ++I)
+                {
+                    const bool bWasFocused = OrcenVision::Evaluate(Probe->GetActorForwardVector(),Peripheral-Eye).bFocused;
+                    Probe->UpdateEnemy(.02f,this);
+                    bConfirmedInFocus = bWasFocused && Probe->bHasContact;
+                }
+                Check(bConfirmedInFocus && Probe->LastSeenLocation().Equals(Peripheral,.1),
+                    TEXT("turning the familiar player into focused view permits a confirmed sighting"));
+                Probe->LeaveSearch();
+                Lead->LeaveSearch();
+                Probe->bRecognizedPlayer = Lead->bRecognizedPlayer = false;
+                Lead->Awareness = 0.f;
+                Lead->SetAction(EOrcenAction::Idle);
+                Lead->SetActorTransform(LeadPost);
+            }
+            Probe->SetAction(EOrcenAction::Idle);
+            Probe->Awareness = 0.f;
+            Probe->SetActorTransform(Saved);
         }
         // Listen from behind. The same 360 cm gap crosses an ally in the
         // aisle, then the western pier. Closer pairs straddle its corner.
@@ -341,7 +610,8 @@ void AOrcenFighter::RunDetectionTest()
             Observer->LastKnown.Equals(Front) && Observer->SearchDestination().Equals(Front),
             TEXT("the helper finishes hearing the original sighting after the runner leaves the cone"));
         for (int32 I=0; I<12 && !Ally->bHasContact; ++I) Ally->UpdateEnemy(.05f,this);
-        Check(Ally->bHasContact && Ally->LastKnown.Equals(GetActorLocation()) && Turn()>110. &&
+        const auto FacingPlayer = OrcenVision::Evaluate(Ally->GetActorForwardVector(),GetActorLocation()-Ally->GetActorLocation());
+        Check(Ally->bHasContact && Ally->LastKnown.Equals(GetActorLocation()) && Turn()>90. && FacingPlayer.Rate>0.f &&
             Ally->SearchPartyId()==ChaseId && !Ally->bSearching && !Ally->bFanningOut,
             TEXT("the pursuer recognizes a familiar target after looking back"));
         Ally->EndSearch();

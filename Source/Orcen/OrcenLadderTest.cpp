@@ -165,6 +165,199 @@ void AOrcenFighter::RunLadderTest()
         Step = Stage;
         Since = Now;
     };
+    if (Trial >= 5)
+    {
+        enum class EOccupancy { Setup, MountPlayer, HoldPlayer, EnterBelow, AttackBoth, SendSecond, Yield };
+        static EOccupancy Phase = EOccupancy::Setup;
+        static AOrcenFighter* Above = nullptr;
+        static AOrcenFighter* Below = nullptr;
+        static bool bHitFromAbove = false, bHitFromBelow = false, bYielded = false, bLeft = false;
+        static float YieldProgress = 0.f;
+        const float Dt = GetWorld()->GetDeltaSeconds();
+        auto EndOccupancy = [&](bool bPass, const TCHAR* Reason)
+        {
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_LADDER_TEST %s trial %d phase %d %s, top %s bottom %s"),
+                bPass ? TEXT("PASS") : TEXT("FAIL"),Trial,int32(Phase),Reason,
+                Above ? *Above->GetActorLocation().ToString() : TEXT("missing"),
+                Below ? *Below->GetActorLocation().ToString() : TEXT("missing"));
+            FPlatformMisc::RequestExitWithStatus(false,bPass ? 0 : 1);
+        };
+        auto Place = [](AOrcenFighter& Fighter, FVector At, FRotator Look)
+        {
+            Fighter.LeaveSearch();
+            Fighter.SetAction(EOrcenAction::Idle);
+            Fighter.ConsumeMovementInputVector();
+            Fighter.GetCharacterMovement()->StopMovementImmediately();
+            Fighter.SetActorLocationAndRotation(At,Look);
+            Fighter.GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+        };
+        auto Enter = [](AOrcenFighter& Fighter, bool bFromTop)
+        {
+            FOrcenClimb Path;
+            if (!Fighter.FindGalleryMove(Fighter.GetActorLocation(),-FVector::ForwardVector,Path) ||
+                Path.Mode != (bFromTop ? EOrcenTraversal::LadderDown : EOrcenTraversal::LadderUp)) return false;
+            Fighter.CommitClimb(Path);
+            return true;
+        };
+        auto Think = [&](AOrcenFighter& Enemy)
+        {
+            Enemy.UpdateEnemy(Dt,this);
+            Enemy.Advance(Dt,this);
+        };
+        auto Overlap = [](const AOrcenFighter& A, const AOrcenFighter& B)
+        {
+            FVector Gap = A.GetActorLocation()-B.GetActorLocation();
+            Gap.Z = FMath::Max(0.,FMath::Abs(Gap.Z)-114.);
+            return Gap.Size()<77.8;
+        };
+        // Run the two mirrored encounters: the second climber on either end
+        // is nearer their entrance, and must let the first climber through.
+        const bool bFirstFromTop = Trial == 6;
+        AOrcenFighter* First = bFirstFromTop ? Above : Below;
+        AOrcenFighter* Second = bFirstFromTop ? Below : Above;
+        const FRotator LookWest(0.,180.,0.);
+        if (Phase == EOccupancy::Setup)
+        {
+            Drive(0.f);
+            if (Trial == 5)
+            {
+                for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
+                    if (It->Kind) It->Destroy();
+                FActorSpawnParameters Params;
+                Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+                Above = GetWorld()->SpawnActor<AOrcenFighter>(FVector(-2200.,-900.,DeckZ+GalleryStandOffset),
+                    FRotator::ZeroRotator,Params);
+                Below = GetWorld()->SpawnActor<AOrcenFighter>(FVector(-1100.,0.,GalleryStandOffset),
+                    LookWest,Params);
+                if (!Above || !Below) return EndOccupancy(false,TEXT("could not spawn the two climbers"));
+                for (auto* Fighter : {Above,Below})
+                {
+                    Fighter->InitializeEnemy(1,FVector::ZeroVector);
+                    Fighter->SetActorTickEnabled(false);
+                }
+                Place(*this,LadderFoot(),LookWest);
+                PC->SetControlRotation(LookWest);
+                HP = MaxHP;
+                Phase = EOccupancy::MountPlayer;
+            }
+            else
+            {
+                Place(*this,FVector(1000.,0.,GalleryStandOffset),FRotator::ZeroRotator);
+                Place(*Above,LadderTop(),FRotator::ZeroRotator);
+                Place(*Below,LadderFoot(),LookWest);
+                if (!Enter(*First,bFirstFromTop)) return EndOccupancy(false,TEXT("first ally could not mount"));
+                bYielded = bLeft = false;
+                Phase = EOccupancy::SendSecond;
+            }
+            Since = Now;
+            return;
+        }
+        if (Now-Since>9.) return EndOccupancy(false,TEXT("climbers did not resolve the encounter"));
+        if (Phase == EOccupancy::MountPlayer)
+        {
+            if (Now-Since<.15) return;
+            if (AvailableTraversal()!=EOrcenTraversal::LadderUp) return EndOccupancy(false,TEXT("player could not grip the ladder"));
+            Tap(EKeys::Gamepad_FaceButton_Bottom);
+            Phase = EOccupancy::HoldPlayer;
+            return;
+        }
+        if (Phase == EOccupancy::HoldPlayer)
+        {
+            if (!IsOnLadder() && Now-Since<.40) return;
+            if (!IsOnLadder()) return EndOccupancy(false,TEXT("player lost the ladder"));
+            if (Pos.Z < 330.) { Drive(1.f); return; }
+            Drive(0.f);
+            Place(*Above,LadderTop(),FRotator::ZeroRotator);
+            Above->bRecognizedPlayer = true;
+            Above->Alert(this);
+            if (!Enter(*Above,true)) return EndOccupancy(false,TEXT("the sentry could not start descending toward the witnessed player"));
+            Phase = EOccupancy::EnterBelow;
+            return;
+        }
+        if (Phase == EOccupancy::EnterBelow || Phase == EOccupancy::AttackBoth)
+        {
+            const float HPBeforeAbove = HP;
+            Think(*Above);
+            bHitFromAbove |= HP<HPBeforeAbove && Above->LadderAttackDirection()<0;
+            if (Phase == EOccupancy::EnterBelow)
+            {
+                if (!Above->IsOnLadder()) return;
+                Place(*Below,LadderFoot(),LookWest);
+                if (!Below->CanJoinLadder(false)) return EndOccupancy(false,TEXT("descending guard reserved a physically free lower grip"));
+                Below->bRecognizedPlayer = true;
+                Below->Alert(this);
+                Phase = EOccupancy::AttackBoth;
+            }
+            const float HPBeforeBelow = HP;
+            if (Below->IsOnLadder()) Think(*Below);
+            else
+            {
+                // Follow the existing report through normal routing so
+                // the trial isolates entry clearance.
+                Below->GoTowards(LadderTop(),Dt,OrcenTuning().Enemies[0].PursuitSpeed);
+                Below->Advance(Dt,this);
+            }
+            bHitFromBelow |= HP<HPBeforeBelow && Below->LadderAttackDirection()>0;
+            if (Overlap(*this,*Above) || Overlap(*this,*Below))
+                return EndOccupancy(false,TEXT("a guard overlapped the player while entering from either end"));
+            if (!IsOnLadder() || Above->IsYieldingOnLadder() || Below->IsYieldingOnLadder())
+                return EndOccupancy(false,TEXT("guards yielded to each other across the player"));
+            if (!bHitFromAbove || !bHitFromBelow || !Above->IsOnLadder() || !Below->IsOnLadder()) return;
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_LADDER_TEST ok both guards mount and strike from opposite sides of the player"));
+            ++Trial;
+            Phase = EOccupancy::Setup;
+            return;
+        }
+        if (Phase == EOccupancy::SendSecond)
+        {
+            First->Advance(Dt,this);
+            const double FirstHeight = First->GetActorLocation().Z;
+            if (bFirstFromTop ? FirstHeight>385. : FirstHeight<205.) return;
+            if (!Enter(*Second,!bFirstFromTop)) return EndOccupancy(false,TEXT("opposite ally could not enter the free grip"));
+            Phase = EOccupancy::Yield;
+            return;
+        }
+        if (Phase == EOccupancy::Yield)
+        {
+            First->Advance(Dt,this);
+            Second->Advance(Dt,this);
+            if (First->IsYieldingOnLadder() || Overlap(*First,*Second))
+                return EndOccupancy(false,TEXT("the farther ally yielded or the climbers overlapped"));
+            const bool bSecondFromTop = !bFirstFromTop;
+            const int32 ReturnDirection = bSecondFromTop ? 1 : -1;
+            if (Second->IsOnLadder())
+            {
+                if (Second->IsYieldingOnLadder() && !bYielded)
+                {
+                    bYielded = true;
+                    YieldProgress = Second->LadderProgress();
+                }
+                if (bYielded && (!Second->IsYieldingOnLadder() ||
+                    Second->LadderTravelDirection()!=ReturnDirection ||
+                    (Second->LadderProgress()-YieldProgress)*ReturnDirection<-.002f))
+                    return EndOccupancy(false,TEXT("the yielding ally reversed again instead of retreating"));
+                YieldProgress = Second->LadderProgress();
+            }
+            else
+            {
+                if (!bYielded || Contains(Second->GetActorLocation())!=bSecondFromTop)
+                    return EndOccupancy(false,TEXT("the nearer ally failed to dismount at their own end"));
+                bLeft = true;
+                // Clear the mouth on foot while the other ally continues.
+                const FVector Side = (bSecondFromTop ? LadderTop() : LadderFoot()) + FVector(0.,175.,0.);
+                Second->GoTowards(Side,Dt,240.f);
+            }
+            if (First->IsOnLadder()) return;
+            if (!bLeft || Contains(First->GetActorLocation())==bFirstFromTop)
+                return EndOccupancy(false,TEXT("the leading ally did not cross to the floor cleared by their teammate"));
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_LADDER_TEST ok nearer %s climber yields and lets the ally through"),
+                bSecondFromTop ? TEXT("upper") : TEXT("lower"));
+            if (Trial == 7) return EndOccupancy(true,TEXT("occupied ladder combat and head-on yielding in both directions"));
+            ++Trial;
+            Phase = EOccupancy::Setup;
+        }
+        return;
+    }
     AOrcenFighter* Guard = nullptr;
     AOrcenFighter* Acolyte = nullptr;
     AOrcenFighter* Upper[2] = {};
@@ -280,7 +473,6 @@ void AOrcenFighter::RunLadderTest()
         if (IsAirborne() || !Pos.Equals(bDown ? LadderFoot() : LadderTop(),3.))
             return Finish(false,TEXT("failed to dismount after winning"));
         UE_LOG(LogTemp,Display,TEXT("ORCEN_LADDER_TEST ok trial %d fought through at %.3f s"),Trial,Now);
-        if (Trial == 4) return Finish(true,TEXT("both exits, shared rungs and retaliation at the lip"));
         Guard->Destroy();
         ++Trial;
         Next(EStep::Setup);

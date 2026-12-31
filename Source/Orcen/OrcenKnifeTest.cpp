@@ -43,7 +43,7 @@ void AOrcenFighter::RunKnifeTest()
     AOrcenFighter* G[8]={};
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
         if (It->GuardId>=1 && It->GuardId<=7) G[It->GuardId]=*It;
-    if (!G[1] || !G[2] || !G[3] || !G[5] || Now>6.f)
+    if (!G[1] || !G[2] || !G[3] || !G[5] || !G[7] || Now>10.f)
     {
         Check(false,TEXT("scripted chain completes in time"));
         Finish();
@@ -376,7 +376,133 @@ void AOrcenFighter::RunKnifeTest()
         Check(HP==MaxHP-18.f && !IsHoldingParry() && ParryCooldownLeft()==0.f,
             TEXT("keeping LB down after success cannot parry a second incoming blow"));
         Send(EKeys::Gamepad_LeftShoulder,IE_Released,0.f);
-        Finish();
+        Stage=22;
+    }
+    else if (Stage>=22)
+    {
+        enum class ERun { Chase, Walk, Screen };
+        static ERun Run=ERun::Chase;
+        static FVector SwingStart;
+        static TOptional<FVector> StrikeStart;
+        static double RecoveryDrift=0.;
+        static float StaminaAtPress=0.f, StaminaAtStrike=0.f, StaminaAtRecovery=0.f, LargestSwingTick=0.f;
+        static bool bSawRecovery=false, bReleasedDuringWindup=false;
+        auto* FleeingPriest=G[7];
+        const auto& T=OrcenTuning();
+        constexpr float FleeSpeed=450.f;
+        const bool bScreen=Run==ERun::Screen;
+        const float Dt=GetWorld()->GetDeltaSeconds();
+        const FVector FleeStep=bScreen ? FVector::ZeroVector : FVector(FleeSpeed*Dt,0.,0.);
+        if (Stage==22)
+        {
+            if (Action!=EOrcenAction::Idle) return;
+            for (int32 I : {1,2,3}) G[I]->SetActorLocation(FVector(2100.,I*160.,98.15));
+            FleeingPriest->SetActorTickEnabled(false);
+            FleeingPriest->SetActorLocation(FVector(2100.,1120.,98.15));
+            FleeingPriest->GetCharacterMovement()->StopMovementImmediately();
+            FleeingPriest->SetAction(EOrcenAction::Idle);
+            FleeingPriest->HP=FleeingPriest->MaxHP;
+            FleeingPriest->bAlerted=true;
+            SetActorLocationAndRotation(Origin,FRotator::ZeroRotator);
+            GetCharacterMovement()->StopMovementImmediately();
+            PC->SetControlRotation(FRotator(-13.,0.,0.));
+            Stamina=MaxStamina;
+            StrikeStart.Reset();
+            RecoveryDrift=0.;
+            bSawRecovery=false;
+            bReleasedDuringWindup=false;
+            Send(EKeys::W,IE_Pressed,1.f);
+            if (Run!=ERun::Walk) Send(EKeys::LeftShift,IE_Pressed,1.f);
+            Stage=23;
+            return;
+        }
+        if (Stage==23)
+        {
+            const float Pace=Run==ERun::Walk ? T.WalkSpeed : T.SprintSpeed;
+            if (GetVelocity().X<Pace*.99f) return;
+            Check(bSprinting==(Run!=ERun::Walk),TEXT("actual movement input establishes the requested running pace"));
+            // Stage only the obstacle case at the confessional screen,
+            // keeping the measured sprint velocity at the attack press.
+            if (bScreen) SetActorLocation(FVector(-1055.,1150.,98.15),false,nullptr,ETeleportType::TeleportPhysics);
+            SwingStart=GetActorLocation();
+            const FVector Target=bScreen ? FVector(-865.,1150.,98.15) : SwingStart+FVector(127.,0.,0.);
+            FleeingPriest->SetActorLocation(Target,false,nullptr,ETeleportType::TeleportPhysics);
+            // Start at the exact recorded gap after real input builds
+            // speed. Attack is also the controller's normal entry point.
+            if (Run==ERun::Walk) Stamina=MaxStamina*.65f;
+            StaminaAtPress=Stamina;
+            LargestSwingTick=Dt;
+            Attack();
+            Check(Action==EOrcenAction::Windup,TEXT("running attack starts a normal knife windup"));
+            Send(EKeys::W,IE_Released,0.f);
+            Send(EKeys::LeftShift,IE_Released,0.f);
+            FleeingPriest->AddActorWorldOffset(FleeStep,true);
+            Stage=24;
+            return;
+        }
+        LargestSwingTick=FMath::Max(LargestSwingTick,Dt);
+        if (Action==EOrcenAction::Windup && !PC->IsInputKeyDown(EKeys::LeftShift))
+            bReleasedDuringWindup=true;
+        if (Action==EOrcenAction::Strike && !StrikeStart.IsSet())
+        {
+            StrikeStart=GetActorLocation();
+            StaminaAtStrike=Stamina;
+        }
+        if (Action==EOrcenAction::Recovery && !bSawRecovery)
+        {
+            bSawRecovery=true;
+            StaminaAtRecovery=Stamina;
+        }
+        if (StrikeStart.IsSet())
+            RecoveryDrift=FMath::Max(RecoveryDrift,FVector::Dist2D(GetActorLocation(),StrikeStart.GetValue()));
+        if (Action!=EOrcenAction::Idle)
+        {
+            FleeingPriest->AddActorWorldOffset(FleeStep,true);
+            return;
+        }
+        Check(StrikeStart.IsSet() && RecoveryDrift<1.,TEXT("the knife stops moving through strike and recovery"));
+        const float StaminaRate=Run==ERun::Walk ? T.StaminaRecovery : -T.SprintDrain;
+        // Action changes can land anywhere in the last frame of a phase.
+        // Check the direction as well as magnitude so even a short phase
+        // cannot pass with zero drain or regeneration.
+        const float StaminaTolerance=FMath::Abs(StaminaRate)*LargestSwingTick+.03f;
+        auto MatchesStaminaRate=[&](float Change,float Seconds)
+        {
+            return Change*StaminaRate>0.f && FMath::IsNearlyEqual(Change,StaminaRate*Seconds,StaminaTolerance);
+        };
+        const bool bPhaseStamina=StrikeStart.IsSet() && bSawRecovery &&
+            MatchesStaminaRate(StaminaAtStrike-StaminaAtPress,T.KnifeWindup) &&
+            MatchesStaminaRate(StaminaAtRecovery-StaminaAtStrike,.10f) &&
+            MatchesStaminaRate(Stamina-StaminaAtRecovery,T.KnifeRecovery);
+        Check(bReleasedDuringWindup && bPhaseStamina,Run==ERun::Walk ?
+            TEXT("a walking knife swing regenerates stamina through windup, strike and recovery") :
+            TEXT("a sprint knife swing drains stamina through windup, strike and recovery after releasing sprint"));
+        UE_LOG(LogTemp,Display,TEXT("Knife stamina trial %d at press %.2f, strike %.2f, recovery %.2f, idle %.2f"),
+            int32(Run),StaminaAtPress,StaminaAtStrike,StaminaAtRecovery,Stamina);
+        const FVector Carry=StrikeStart.Get(GetActorLocation())-SwingStart;
+        const float Damage=FleeingPriest->MaxHP-FleeingPriest->HP;
+        UE_LOG(LogTemp,Display,TEXT("Knife momentum trial %d carried %s, strike/recovery drift %.2f, damage %.1f"),
+            int32(Run),*Carry.ToString(),RecoveryDrift,Damage);
+        if (Run==ERun::Chase)
+        {
+            Check(Carry.X>=60. && Carry.X<=82. && FMath::Abs(Carry.Y)<1. && GetActorForwardVector().X>.99 &&
+                FMath::IsNearlyEqual(Damage,T.KnifeDamage),
+                TEXT("a straight sprint carries the windup far enough to cut the fleeing priest"));
+            Run=ERun::Walk;
+        }
+        else if (Run==ERun::Walk)
+        {
+            Check(Carry.Size2D()<1. && Damage==0.,TEXT("a walking knife attack plants the feet and misses the same fleeing priest"));
+            Run=ERun::Screen;
+        }
+        else
+        {
+            Check(Carry.X>10. && Carry.X<40. && FMath::Abs(Carry.Y)<1. && Damage==0.,
+                TEXT("the sprint windup stops at the stone screen and the blade cannot pass through it"));
+            Finish();
+            return;
+        }
+        Stage=22;
     }
 }
 #endif

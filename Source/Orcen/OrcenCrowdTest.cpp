@@ -19,10 +19,12 @@ void AOrcenFighter::RunCrowdTest()
 {
     struct FTrack
     {
-        FVector Previous, Anchor;
-        double Travel = 0., Furthest = 0.;
+        FVector Previous, Anchor, LegStart;
+        double Travel = 0., Furthest = 0., AnchorYaw = 0.;
         float AnchorTime = 0.f, Stall = 0.f;
         int32 Scans = 0, ScannedLeg = INDEX_NONE, Added = 0;
+        int32 ProductiveLegs = 0, Leg = INDEX_NONE, LegStartingCoverage = 0;
+        bool bLegCounted = false;
     };
     static FTrack Tracks[7];
     static int32 Frame = 0, Id = 0, Seen = 0, Total = 0, PriestAdded = 0;
@@ -105,17 +107,33 @@ void AOrcenFighter::RunCrowdTest()
             T.Previous = Pos;
             T.Furthest = FMath::Max(T.Furthest, FVector::Dist2D(Pos, Report));
             T.Added = G->SearchContribution();
+            if (T.Leg != G->SearchLeg)
+            {
+                T.Leg = G->SearchLeg;
+                T.LegStart = Pos;
+                T.LegStartingCoverage = T.Added;
+                T.bLegCounted = false;
+            }
+            const bool bArrived = FVector::Dist2D(Pos,G->SearchDestination()) < 90.;
+            const bool bObservedOnTheMove = FVector::Dist2D(Pos,T.LegStart) >= 90. && T.Added > T.LegStartingCoverage;
+            if (G->bFanningOut && T.Leg >= 0 && !T.bLegCounted && (bArrived || bObservedOnTheMove))
+            {
+                ++T.ProductiveLegs;
+                T.bLegCounted = true;
+            }
+            const double Yaw = G->GetActorRotation().Yaw;
+            const bool bTurningToObserve = G->bScanning && FMath::Abs(FMath::FindDeltaAngleDegrees(T.AnchorYaw,Yaw)) > 20.;
             // The vertical rungs keep XY fixed for over two seconds of a normal climb.
-            if (bStart || G->bScanning || G->bCoordinating || FVector::Dist(Pos,T.Anchor) > 20.)
+            if (bStart || G->bInspecting || G->bCoordinating || bTurningToObserve || FVector::Dist(Pos,T.Anchor) > 20.)
             {
                 T.Anchor = Pos;
+                T.AnchorYaw = Yaw;
                 T.AnchorTime = Time;
             }
             else T.Stall = FMath::Max(T.Stall, Time - T.AnchorTime);
-            if (G->bScanning && G->SearchLeg >= 0 && G->SearchLeg != T.ScannedLeg &&
-                FVector::Dist2D(Pos, G->SearchDestination()) < 90.)
+            if (G->bScanning && T.Leg >= 0 && T.Leg != T.ScannedLeg && bArrived)
             {
-                T.ScannedLeg = G->SearchLeg;
+                T.ScannedLeg = T.Leg;
                 ++T.Scans;
             }
         }
@@ -127,11 +145,11 @@ void AOrcenFighter::RunCrowdTest()
     for (int32 I = 1; I <= 6; ++I)
     {
         const auto& T = Tracks[I];
-        UE_LOG(LogTemp,Display,TEXT("Crowd guard %d moved %.1f m, reached %.1f m, %d stops, %.2f s max stall, %d first sightings"),
-            I,T.Travel/100.,T.Furthest/100.,T.Scans,T.Stall,T.Added);
+        UE_LOG(LogTemp,Display,TEXT("Crowd guard %d moved %.1f m, reached %.1f m, %d productive legs, %d scans, %.2f s max stall, %d first sightings"),
+            I,T.Travel/100.,T.Furthest/100.,T.ProductiveLegs,T.Scans,T.Stall,T.Added);
         Contributions += T.Added;
         bOK &= !Guards[I]->SearchPartyId() && !Guards[I]->bSearching &&
-            T.Travel > 700. && T.Furthest > 900. && T.Scans >= 2 && T.Stall < 2.f;
+            T.Travel > 700. && T.Furthest > 900. && T.ProductiveLegs >= 2 && T.Stall < 2.f;
     }
     UE_LOG(LogTemp,Display,TEXT("Crowd priest %d first sightings, %d total first sightings"),PriestAdded,Contributions);
     bOK &= Contributions == Seen;

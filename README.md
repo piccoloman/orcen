@@ -14,11 +14,11 @@ The launcher opens the latest verified checkpoint. On a fresh checkout it builds
 
 **[Try the chapel stairs](Docs/Playtesting.md#gallery).** Facing the chapel from spawn, look for the green spiral on the right and the blue stairs with a square landing on the left. Crouch-sprint behind a stair rail or vault it into the courtyard.
 
-**[Lose the search party](Docs/Playtesting.md#search).** The first guard to reach your last reported position leads the sweep. Searchers look farther in the direction they think you went. The priest keeps watch while trailing the leader.
+**[Lose the search party](Docs/Playtesting.md#search).** The first guard to reach your last reported position leads the sweep. Searchers look farther in the direction they think you went and adjust their routes as they see new ground. A spot visible only at long range or in peripheral vision takes longer to check. The priest keeps watch while trailing the leader.
 
-**[Try a witnessed takedown](Docs/Playtesting.md#bystanders).** Drop behind the caster near the chapel or climb the west ladder behind Sentry II. Watch the witness or collaborator react when they see the kill.
+**[Try a witnessed takedown](Docs/Playtesting.md#bystanders).** Drop behind the caster near the chapel or climb the west ladder behind Sentry II. Watch the witness or collaborator react when they see the kill. Break contact and return quietly if you want to try another rear approach.
 
-**[In a fight](Docs/Playtesting.md#combat)**, watch the orange windup bar. Roll past the blow and strike during the blue recovery, or parry from the front and attack to counter. A nonlethal hit won’t stop an incoming swing.
+**[In a fight](Docs/Playtesting.md#combat)**, watch the orange windup bar. Roll past the blow and strike during the blue recovery, or parry from the front and attack to counter. Sprint into a knife swing to carry a little speed through the windup before planting your feet. The swing spends stamina at the sprint rate through recovery, even if you release sprint. A nonlethal hit won’t stop an incoming swing.
 
 ## Controls
 

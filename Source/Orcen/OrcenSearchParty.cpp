@@ -2,6 +2,7 @@
 #include "OrcenArena.h"
 #include "OrcenRecorder.h"
 #include "OrcenSearchCoverage.h"
+#include "OrcenVision.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -85,6 +86,25 @@ bool AOrcenFighter::IsBodySearch() const
     return Party && Party->Body.IsValid();
 }
 
+void AOrcenFighter::ClearRecentSearchGoals()
+{
+    auto StartFreshPass = [](AOrcenFighter& Guard)
+    {
+        Guard.RecentGoals.Reset();
+        Guard.SearchExpected.Reset();
+        Guard.SearchViewHeading = FVector::ZeroVector;
+        Guard.SearchPlanDelay = Guard.SearchPlanReview = 0.f;
+        Guard.bSearchPlanInvalidated = true;
+    };
+    if (!Party)
+    {
+        StartFreshPass(*this);
+        return;
+    }
+    for (const auto& Member : Party->Members)
+        if (Member.IsValid()) StartFreshPass(*Member);
+}
+
 void AOrcenFighter::ResetSweep()
 {
     if (Glimpse.Remaining > 0.f) ActivePassage = 0;
@@ -98,10 +118,14 @@ void AOrcenFighter::ResetSweep()
     SearchVia = FVector::ZeroVector;
     SearchGoal = RoutePoint = GetActorLocation();
     SearchTravelLimit = 4.5f;
+    bSearchPlanInvalidated = false;
+    SearchPlanDelay = SearchPlanReview = SearchStallTime = 0.f;
+    SearchViewHeading = FVector::ZeroVector;
     ScanYaw = ScanFocus = 0.;
     ScanDuration = SearchLimit = 0.f;
     SearchRemaining = LegElapsed = RouteRefresh = 0.f;
     RecentGoals.Reset();
+    SearchExpected.Reset();
     ResetSearchCoverage();
 }
 
@@ -170,9 +194,11 @@ void AOrcenFighter::LeaveSearch(bool bStranded)
             {
                 const int64 Cursor = Lead->SearchCoverage.Cursor;
                 const float NextSample = Lead->SearchCoverage.NextSample;
+                const uint64 Revision = Lead->SearchCoverage.Revision + 1;
                 Lead->SearchCoverage = MoveTemp(SearchCoverage);
                 Lead->SearchCoverage.Cursor = Cursor;
                 Lead->SearchCoverage.NextSample = NextSample;
+                Lead->SearchCoverage.Revision = Revision;
                 Lead->RouteRefresh = 0.f;
                 OrcenRecorder::Event(TEXT("search_leader"), *Lead, this, Lead->SearchPartyId());
             }
@@ -284,7 +310,7 @@ TSharedPtr<FOrcenSearchParty> AOrcenFighter::PursuitFor(AOrcenFighter* Player)
     return Pursuit;
 }
 
-void AOrcenFighter::RememberBystanderSighting(AOrcenFighter* Player)
+void AOrcenFighter::RememberBystanderSighting(AOrcenFighter* Player, bool bNewContact)
 {
     if (Bystander != EOrcenBystander::Witness && Bystander != EOrcenBystander::Collaborator) return;
     const double Now = GetWorld()->GetTimeSeconds();
@@ -296,7 +322,7 @@ void AOrcenFighter::RememberBystanderSighting(AOrcenFighter* Player)
     BystanderReportTime = Now;
     // Refresh a visible observation without making nearby guards restart
     // their sweep for small movements or a stationary target.
-    if (bCurrent && StairTrailExit == StairExit && FVector::DistSquared(LastKnown,Seen) < FMath::Square(100.) &&
+    if (!bNewContact && bCurrent && StairTrailExit == StairExit && FVector::DistSquared(LastKnown,Seen) < FMath::Square(100.) &&
         FVector::DistSquared(ApproachPoint,Approach) < FMath::Square(100.)) return;
 
     LastKnown = Seen;
@@ -328,7 +354,9 @@ void AOrcenFighter::DeliverBystanderReport(AOrcenFighter* Player, bool bRequeste
         if (!Listener->IsGuard() || !Listener->IsAlive() || Listener->IsHeld() ||
             GetDistanceTo(Listener) > OrcenTuning().AlertRadius) continue;
         const bool bPriest = Listener->IsPriest();
-        bInformedGuardNearby |= !bPriest && Listener->Sighting >= Sighting &&
+        const bool bWitnessNow = Listener->bHasContact && Listener->LastContactFrame == GFrameCounter &&
+            Listener->LastKnown.Equals(LastKnown,100.);
+        bInformedGuardNearby |= !bPriest && (Listener->Sighting >= Sighting || bWitnessNow) &&
             (Listener->bAlerted || Listener->bSearching || Listener->IsListening()) &&
             FMath::Abs(Listener->GetActorLocation().Z-GetActorLocation().Z) <= 120.;
         if (bPriest && Listener->SeekingGuards() && !Listener->Priest.bBodyRally) continue;
@@ -370,6 +398,7 @@ void AOrcenFighter::AskBystander(AOrcenFighter* Player)
 void AOrcenFighter::Alert(AOrcenFighter* Player)
 {
     if (!IsGuard()) return;
+    bKnowsPlayerThreat = true;
     Sighting = ++Player->Sighting;
     const bool bNewContact = !bAlerted;
     const bool bContinuous = bHasContact;
@@ -632,7 +661,6 @@ void AOrcenFighter::RecordCall(AOrcenFighter* Ally, FVector Point, AOrcenFighter
 void AOrcenFighter::NoticeBody(AOrcenFighter* Player, bool bObserveOnly)
 {
     if (!IsGuard()) return;
-    const FOrcenTuning& T = OrcenTuning();
     const FVector Eye = GetActorLocation() + FVector(0., 0., bCrouchedStance ? OrcenCover::CrouchedEyeOffset : 50.);
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
     {
@@ -644,8 +672,7 @@ void AOrcenFighter::NoticeBody(AOrcenFighter* Player, bool bObserveOnly)
         const bool bFirstSight = !HasSeenBody(Body);
         if (!bFirstSight && !bInvestigate) continue;
         const FVector Delta = Body->GetActorLocation() - GetActorLocation();
-        if (Delta.Size2D() > T.SightDistance || FVector::DotProduct(GetActorForwardVector(),
-            Delta.GetSafeNormal2D()) < FMath::Cos(FMath::DegreesToRadians(T.SightAngle * .5f))) continue;
+        if (!OrcenVision::Evaluate(GetActorForwardVector(),Delta).bFocused) continue;
         // A fallen guard is close to the floor and cannot be seen over a tomb.
         FCollisionQueryParams Params(SCENE_QUERY_STAT(OrcenBodyVision), false, this);
         for (TActorIterator<AOrcenFighter> Other(GetWorld()); Other; ++Other) Params.AddIgnoredActor(*Other);
@@ -889,7 +916,20 @@ namespace
     }
 }
 
-void AOrcenFighter::ObserveGlimpse(float Dt, const AOrcenFighter* VisiblePlayer)
+void AOrcenFighter::BeginGlimpseCheck(FVector Goal, bool bPriestTip)
+{
+    Glimpse.Goal = Goal;
+    Glimpse.bLadderSound = Glimpse.bLooking = false;
+    Glimpse.bPriestTip = bPriestTip;
+    Glimpse.Remaining = IsPriest() ? .6f : 3.6f;
+    if (!IsPriest())
+    {
+        ActivePassage = 0;
+        RouteRefresh = 0.f;
+    }
+}
+
+bool AOrcenFighter::ObserveGlimpse(float Dt, const AOrcenFighter* VisiblePlayer)
 {
     // Ignore a flicker at a corner. Recognition itself still uses the
     // full, uninterrupted detection window and resets on loss of sight.
@@ -898,18 +938,33 @@ void AOrcenFighter::ObserveGlimpse(float Dt, const AOrcenFighter* VisiblePlayer)
     {
         Glimpse.SeenFor += Dt;
         if (Glimpse.SeenFor >= MinimumView) Glimpse.Goal = ObservedApproach(*VisiblePlayer);
-        return;
+        return false;
     }
-    if (Glimpse.SeenFor >= MinimumView)
+    const bool bLostGlimpse = Glimpse.SeenFor >= MinimumView;
+    if (bLostGlimpse)
     {
-        Glimpse.bLadderSound = false;
-        Glimpse.Remaining = 3.6f;
-        Glimpse.bLooking = false;
-        ActivePassage = 0;
-        RouteRefresh = 0.f;
+        BeginGlimpseCheck(Glimpse.Goal);
         OrcenRecorder::Event(TEXT("search_glimpse"), *this, nullptr, Glimpse.SeenFor);
     }
     Glimpse.SeenFor = 0.f;
+    return bLostGlimpse;
+}
+
+void AOrcenFighter::TipProtectorAboutGlimpse(const AOrcenFighter* Player)
+{
+    AOrcenFighter* Guard = PriestProtector();
+    const float Range = OrcenTuning().AlertRadius;
+    if (!Player || !Player->IsAlive() || !Guard || !Guard->IsAlive() || Guard->IsHeld() ||
+        !Guard->bSearching || !Guard->bFanningOut || Guard->bAlerted || Guard->bHasContact || Guard->IsListening() ||
+        Range <= 0.f || GetDistanceTo(Guard) > Range ||
+        Guard->Glimpse.Remaining > 0.f || Guard->Glimpse.SeenFor > 0.f ||
+        Guard->IsThreatAware() || Guard->CombatStep.Point.IsSet()) return;
+    if (!Guard->Party || Guard->Party != Priest.Incident.Pin() ||
+        Guard->Party->Remaining <= 0.f || Guard->Party->HasWitness()) return;
+    const auto Perception = Guard->SensePlayer(Player);
+    if (Perception.IsVisible() || Perception.HeardMovement()) return;
+    Guard->BeginGlimpseCheck(Glimpse.Goal,true);
+    OrcenRecorder::Event(TEXT("priest_glimpse_tip"), *this, Guard);
 }
 
 void AOrcenFighter::HearLadder(FVector Landing)
@@ -1108,7 +1163,7 @@ void AOrcenFighter::CoordinateSectors(bool bNewLeader)
     }
     TArray<AOrcenFighter*, TInlineAllocator<3>> Helpers;
     for (const auto& Member : Party->Members)
-        if (Member.IsValid() && Member.Get() != this && Member->IsAlive() && Member->bFanningOut)
+        if (Member.IsValid() && Member.Get() != this && Member->IsAlive() && Member->bFanningOut && !Member->IsClimbing())
             Helpers.Add(Member.Get());
 
     // Reserve the escape bearing for the lead. Minimize the helpers'
@@ -1166,7 +1221,7 @@ void AOrcenFighter::CoordinateSectors(bool bNewLeader)
         Helpers[I]->SearchHeading = Bearings[Best[I]];
         Helpers[I]->bCoordinating = true;
     }
-    if (bNewLeader || (!bScanning && !Party->Area.Contains(SearchGoal,SearchLimit)))
+    if (!IsClimbing() && (bNewLeader || (!bScanning && !Party->Area.Contains(SearchGoal,SearchLimit))))
     {
         bCoordinating = false;
         SearchHeading = Party->Direction;

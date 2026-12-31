@@ -3,13 +3,38 @@
 #include "OrcenRecorder.h"
 #include "Components/AudioComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Sound/SoundWaveProcedural.h"
+
+namespace
+{
+    constexpr double MinVaultAimedDrop = 80.; // Bound the launch speed toward high surfaces.
+
+    FVector VaultRelease(const FOrcenClimb& Path)
+    {
+        return Path.Edge + Path.Forward*(OrcenGallery::RailWidth+64.) + FVector(0,0,OrcenGallery::GalleryStandOffset+12.);
+    }
+
+    struct FVaultTiming
+    {
+        double Brace, Lift;
+        static constexpr double Cross = .22;
+
+        explicit FVaultTiming(const FOrcenClimb& Path)
+            : Brace(FVector::Dist2D(Path.Start,Path.Approach)/480.),
+              Lift(FMath::Max(.20,(VaultRelease(Path).Z-Path.Start.Z)/760.))
+        {}
+
+        double Total() const { return Brace+Lift+Cross; }
+    };
+}
 
 FVector AOrcenFighter::ClimbDirection() const
 {
@@ -177,6 +202,9 @@ void AOrcenFighter::CommitClimb(const FOrcenClimb& Path)
         LadderExit = 0;
         bLadderMounting = true;
         bLadderBlocked = false;
+        LadderBlockedTime = 0.f;
+        LadderYieldDirection = LadderReservedExit = 0;
+        LadderDismountClearance.Reset();
         bReturningToMount = false;
         Priest.bReturningOnLadder = false;
         LadderAttackSign = 0;
@@ -184,7 +212,7 @@ void AOrcenFighter::CommitClimb(const FOrcenClimb& Path)
         LadderVictim.Reset();
         LadderReleaseSamples = 0;
     }
-    const float Seconds = bLadder ? OrcenGallery::LadderDuration(FMath::Abs(Rise)) : bVault ? .57f :
+    const float Seconds = bLadder ? OrcenGallery::LadderDuration(FMath::Abs(Rise)) : bVault ? float(FVaultTiming(Path).Total()) :
         Scale * FMath::Clamp(OrcenTuning().ClimbDuration, .35f, 1.4f);
     SetAction(EOrcenAction::Climb, Seconds);
     // Gravity is suspended only for the swept, preflighted movement below.
@@ -279,7 +307,7 @@ void AOrcenFighter::AdvanceApproach(float Dt)
         StepGoal = Pos + Gap.GetSafeNormal2D()*Distance;
     }
     else if (!FindClimbAt(StepGoal,StepHeading,Path) || Path.Mode!=StepMode ||
-        !Path.Landing.Equals(StepLanding,2.) || !ClearStep(StepGoal)) return Cancel();
+        (StepMode!=EOrcenTraversal::Vault && !Path.Landing.Equals(StepLanding,2.)) || !ClearStep(StepGoal)) return Cancel();
 
     const FVector Toward = (StepGoal-Pos).GetSafeNormal2D();
     Face(Toward,Dt);
@@ -391,18 +419,64 @@ namespace
         return Path.Approach + FVector(0,0,OrcenGallery::DeckZ+OrcenGallery::LipClearance);
     }
 
-    FVector VaultRelease(const FOrcenClimb& Path)
+    bool IsVaultRail(const UPrimitiveComponent* Component)
     {
-        return Path.Edge + Path.Forward*(OrcenGallery::RailWidth+64.) + FVector(0,0,OrcenGallery::GalleryStandOffset+12.);
+        return Component && Component->ComponentHasTag(TEXT("OrcenVaultRail"));
     }
+
+    bool IsVaultRailSide(const FHitResult& Wall)
+    {
+        if (!IsVaultRail(Wall.GetComponent()) || Wall.bStartPenetrating || FMath::Abs(Wall.ImpactNormal.Z)>.1)
+            return false;
+        // Reject the long direction of an individual rail box. Near a
+        // joint, a probe can hit the end of a guard instead of its side.
+        const auto* Rails = Cast<UInstancedStaticMeshComponent>(Wall.GetComponent());
+        FTransform Instance;
+        if (!Rails || !Rails->GetStaticMesh() || !Rails->GetInstanceTransform(Wall.Item,Instance,true)) return true;
+        const FVector LocalNormal = Instance.InverseTransformVectorNoScale(Wall.ImpactNormal).GetAbs();
+        const FVector Extent = Rails->GetStaticMesh()->GetBounds().BoxExtent*Instance.GetScale3D().GetAbs();
+        const bool bAcrossX = LocalNormal.X>LocalNormal.Y;
+        const double HalfThickness = bAcrossX ? Extent.X : Extent.Y;
+        const double HalfLength = bAcrossX ? Extent.Y : Extent.X;
+        return HalfThickness <= OrcenGallery::RailWidth && HalfThickness <= HalfLength+1.;
+    }
+}
+
+bool AOrcenFighter::IsHidingOnLadder() const
+{
+    return IsOnLadder() && bCrouchedStance && LadderPhase <= UpperGrip &&
+        LadderExit <= 0 && !IsLadderAttacking();
+}
+
+int32 AOrcenFighter::LadderTravelDirection() const
+{
+    if (!IsOnLadder()) return 0;
+    if (!Kind) return LadderMotion > 0.f ? 1 : LadderMotion < 0.f ? -1 : 0;
+    if (LadderYieldDirection) return LadderYieldDirection;
+    const int32 Crossing = Traversal() == EOrcenTraversal::LadderDown ? -1 : 1;
+    return Priest.bReturningOnLadder ? -Crossing : Crossing;
+}
+
+float AOrcenFighter::LadderSecondsToEnd(bool bToTop) const
+{
+    if (!IsOnLadder()) return 0.f;
+    const float FromFoot = LadderTimeAt(LadderPhase,Duration);
+    return bToTop ? Duration-FromFoot : FromFoot;
+}
+
+bool AOrcenFighter::IsLadderExitReserved(bool bFromTop) const
+{
+    if (!Kind) return false;
+    const int32 Exit = bFromTop ? 1 : -1;
+    for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
+        if (It->IsAlive() && It->IsOnLadder() && It->LadderReservedExit == Exit) return true;
+    return false;
 }
 
 bool AOrcenFighter::CanJoinLadder(bool bFromTop, const AOrcenFighter** Opponent) const
 {
     if (Opponent) *Opponent = nullptr;
-    if (IsOnLadder()) return false;
-    // Grip clearance sets capacity. Allies travel in one direction so
-    // they cannot meet head-on halfway up and block each other's exit.
+    if (IsOnLadder() || IsLadderExitReserved(bFromTop)) return false;
     const AOrcenFighter* Player = nullptr;
     bool bAllies = false;
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
@@ -415,27 +489,27 @@ bool AOrcenFighter::CanJoinLadder(bool bFromTop, const AOrcenFighter** Opponent)
             continue;
         }
         bAllies |= It->IsGuard();
-        if ((It->Traversal() == EOrcenTraversal::LadderDown) != bFromTop ||
-            It->Priest.bReturningOnLadder) return false;
         if (IsPriest() && (It->LadderBlocked() || It->IsLadderAttacking())) return false;
     }
     if (IsPriest() && bAllies && (!PriestProtector() || !PriestProtector()->IsOnLadder())) return false;
 
-    // A guard looking down at the player can meet them between the
-    // landing and the first grip. AdvanceLadder sweeps each actual step
-    // and allows both fighters to strike if contact stops the descent.
+    // Reserve only the local entry and first grip, regardless of the
+    // direction of climbers farther along the ladder.
     FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenLadderEntry),false,this);
-    if (Player && bFromTop && bHasContact)
+    const FVector Base = RungOrigin();
+    const FVector Above = Base + FVector(0,0,OrcenGallery::DeckZ+OrcenGallery::LipClearance);
+    const FVector Entry = bFromTop ? Above : Base;
+    const FCollisionShape Shape = GetCapsuleComponent()->GetCollisionShape();
+    // A guard can commit to challenging a visible opponent at either
+    // mouth. The moving capsule still stops on contact and fights there.
+    if (Player && bHasContact)
     {
         if (Opponent) *Opponent = Player;
         Query.AddIgnoredActor(Player);
     }
 
-    const FVector Base = RungOrigin();
-    const FVector Above = Base + FVector(0,0,OrcenGallery::DeckZ+OrcenGallery::LipClearance);
     const FVector Grip = FMath::Lerp(Base,Above,VerticalFraction(bFromTop ? UpperGrip : LowerGrip));
-    const FCollisionShape Shape = GetCapsuleComponent()->GetCollisionShape();
-    return !GetWorld()->SweepTestByChannel(bFromTop ? Above : Base,Grip,FQuat::Identity,ECC_Pawn,Shape,Query) &&
+    return !GetWorld()->SweepTestByChannel(Entry,Grip,FQuat::Identity,ECC_Pawn,Shape,Query) &&
         !GetWorld()->OverlapBlockingTestByChannel(Grip,FQuat::Identity,ECC_Pawn,Shape,Query);
 }
 
@@ -499,75 +573,115 @@ bool AOrcenFighter::FindGalleryMove(FVector Pos, FVector Dir, FOrcenClimb& Out, 
         return bEntryClear;
     }
 
-    if (Kind || (!bOnSteps && (!bTop || !Contains(Pos)))) return false;
-    FHitResult Wall;
+    if (Kind || bBusy || (!bOnSteps && (!bTop || !Contains(Pos)))) return false;
     const FVector Probe = Pos - FVector(0,0,bOnSteps ? GalleryStandOffset-GetCharacterMovement()->MaxStepHeight-1. : 30.);
-    constexpr double BraceDistance = 46.;
-    const double Reach = bOnSteps ? FMath::Max(110.,BraceDistance+StepAllowance()) : 110.;
-    if (!World->LineTraceSingleByChannel(Wall, Probe, Probe+Dir*Reach, ECC_Camera, Query) ||
-        Wall.bStartPenetrating || FMath::Abs(Wall.ImpactNormal.Z)>.1 ||
-        !Wall.GetComponent() || !Wall.GetComponent()->ComponentHasTag(TEXT("OrcenVaultRail"))) return false;
-    const FVector In = -Wall.ImpactNormal.GetSafeNormal2D();
-    if (In.Dot(Dir) < .55) return false;
-    FVector Lip = Wall.ImpactPoint;
-    Lip.Z = DeckZ+RailHeight;
-    if (bOnSteps)
+    const double BraceDistance = Shape.GetCapsuleRadius()+7.;
+    const double Reach = FMath::Max(110.,BraceDistance+StepAllowance());
+    const double RiseLimit = StairRailHeight+GetCharacterMovement()->MaxStepHeight;
+    const auto VaultShape = FCollisionShape::MakeCapsule(Shape.GetCapsuleRadius()-.25f,Shape.GetCapsuleHalfHeight());
+    const auto ClearBrace = [&](FVector Near)
     {
-        // A vault over a marked guard follows its cap, including the
-        // neighboring section when the capsule straddles a riser.
-        const FVector Over = Lip+In*(RailWidth*.5);
-        const double Limit = StairRailHeight+GetCharacterMovement()->MaxStepHeight;
-        FHitResult Cap;
-        if (!World->SweepSingleByChannel(Cap,FVector(Over.X,Over.Y,Pos.Z+Limit+3.),
-            FVector(Over.X,Over.Y,Pos.Z),FQuat::Identity,ECC_Camera,Shape,Query) ||
-            Cap.bStartPenetrating || Cap.GetComponent()!=Wall.GetComponent()) return false;
-        Lip.Z = Cap.Location.Z-Shape.GetCapsuleHalfHeight();
-        if (Lip.Z > Pos.Z-GalleryStandOffset+Limit) return false;
-    }
-
-    FVector Near = Lip - In*FMath::Min((Lip-Pos).Dot(In), BraceDistance);
-    Near.Z = Pos.Z;
-    Out = {Pos, Near, Lip, FVector::ZeroVector, In, GetActorQuat(), EOrcenTraversal::Vault};
-    const FVector Release = VaultRelease(Out);
-    const FVector High(Near.X, Near.Y, Release.Z);
-    if (!Clear(Pos, Near) || !Clear(Near, High) || !Clear(High, Release)) return false;
-    // Predict the entire falling capsule, including shoulders passing stone
-    // fixtures below the rail. A walking capsule may rest across two
-    // treads, so measure its support rather than tracing only the centre.
-    for (double Travel : {110., 172., 65.})
-    {
-        FVector End = Release + In*Travel;
-        End.Z = GalleryStandOffset;
-        const double TreadZ = StairHeight(End);
-        if (TreadZ > 0.)
+        if (Pos.Equals(Near,.01)) return true;
+        if (World->SweepTestByChannel(Pos,Near,FQuat::Identity,ECC_Pawn,VaultShape,Query)) return false;
+        const double Tolerance = bOnSteps ? GetCharacterMovement()->MaxStepHeight : 6.;
+        const int32 Samples = FMath::CeilToInt(FVector::Dist2D(Pos,Near)/30.);
+        for (int32 I=1; I<=Samples; ++I)
         {
+            const FVector At = FMath::Lerp(Pos,Near,double(I)/Samples);
             FHitResult Floor;
-            const FVector Above(End.X,End.Y,Release.Z);
-            if (!World->SweepSingleByChannel(Floor,Above,End-FVector(0,0,GalleryStandOffset),
-                FQuat::Identity,ECC_Pawn,Shape,Query) || Floor.bStartPenetrating ||
-                Cast<APawn>(Floor.GetActor()) || !GetCharacterMovement()->IsWalkable(Floor) ||
-                FMath::Abs(Floor.ImpactPoint.Z-TreadZ) > GetCharacterMovement()->MaxStepHeight) continue;
-            End.Z = Floor.Location.Z + (GalleryStandOffset - Shape.GetCapsuleHalfHeight());
+            if (!World->LineTraceSingleByChannel(Floor,At,At-FVector(0,0,GalleryStandOffset+Tolerance),ECC_Camera,Query) ||
+                !GetCharacterMovement()->IsWalkable(Floor) || Floor.Distance<GalleryStandOffset-Tolerance) return false;
         }
-        else
+        return true;
+    };
+    // An oblique approach or a seam can miss with the centre ray. Sample
+    // nearby directions without crossing a rail the player is travelling
+    // along or away from.
+    TArray<FVector,TInlineAllocator<7>> Tried;
+    for (double Angle : {0., 24., -24., 48., -48., 64., -64.})
+    {
+        FHitResult RailHit;
+        const FVector Heading = Dir.RotateAngleAxis(Angle,FVector::UpVector);
+        if (!World->LineTraceSingleByChannel(RailHit,Probe,Probe+Heading*Reach,ECC_Camera,Query) ||
+            !IsVaultRailSide(RailHit)) continue;
+        const FVector In = -RailHit.ImpactNormal.GetSafeNormal2D();
+        const double Alignment = In.Dot(Dir);
+        if (Alignment < .35) continue;
+        FVector Lip = RailHit.ImpactPoint;
+        if (Tried.ContainsByPredicate([&](FVector Other){ return FVector::DistSquared2D(Lip,Other)<FMath::Square(10.); }))
+            continue;
+        Tried.Add(Lip);
+        Lip.Z = DeckZ+RailHeight;
+        if (bOnSteps)
         {
-            const FVector Deck(End.X,End.Y,DeckZ+GalleryStandOffset);
-            if (bOnSteps && Contains(Deck) && Deck.Z < Release.Z && Supported(Deck)) End = Deck;
-            else if (!Supported(End)) continue;
+            // The body can straddle more than one rise in the coping.
+            const FVector Over = Lip+In*(RailWidth*.5);
+            FHitResult Cap;
+            if (!World->SweepSingleByChannel(Cap,FVector(Over.X,Over.Y,Pos.Z+RiseLimit+3.),
+                FVector(Over.X,Over.Y,Pos.Z),FQuat::Identity,ECC_Camera,Shape,Query) ||
+                Cap.bStartPenetrating || !IsVaultRail(Cap.GetComponent())) continue;
+            Lip.Z = Cap.Location.Z-Shape.GetCapsuleHalfHeight();
+            if (Lip.Z > Pos.Z-GalleryStandOffset+RiseLimit) continue;
         }
-        if (End.Z >= Release.Z) continue;
-        FVector A = Release;
-        bool bClear = true;
-        for (int32 J=1; J<=12; ++J)
+        FVector Near = Lip - In*FMath::Min((Lip-Pos).Dot(In),BraceDistance);
+        Near.Z = Pos.Z;
+        FOrcenClimb Plan = {Pos,Near,Lip,FVector::ZeroVector,In,GetActorQuat(),EOrcenTraversal::Vault};
+        const FVector Release = VaultRelease(Plan);
+        const FVector High(Near.X,Near.Y,Release.Z);
+        if (!ClearBrace(Near) || World->SweepTestByChannel(Near,High,FQuat::Identity,ECC_Pawn,VaultShape,Query) ||
+            World->SweepTestByChannel(High,Release,FQuat::Identity,ECC_Pawn,Shape,Query)) continue;
+
+        const FVector AimedFall = Alignment < .90 ? FMath::Lerp(In,Dir,.45).GetSafeNormal2D() : In;
+        // Estimate the height for the launch velocity. CharacterMovement
+        // owns the fall after release, including contact with pawns and props.
+        const auto EstimateLanding = [&](double Travel)
         {
-            const double T = J/12.;
-            FVector B = FMath::Lerp(Release, End, T);
-            B.Z = FMath::Lerp(Release.Z, End.Z, T*T);
-            if (!Clear(A,B)) { bClear = false; break; }
-            A = B;
+            const FVector Above = Release+AimedFall*Travel;
+            const FVector Below(Above.X,Above.Y,0.);
+            const FVector Deck(Above.X,Above.Y,DeckZ+GalleryStandOffset);
+            const double TreadZ = StairHeight(Below);
+            double LandingZ = TreadZ+GalleryStandOffset;
+            if (TreadZ<=0. && bOnSteps && Contains(Deck)) LandingZ = Deck.Z;
+            FHitResult Floor;
+            if (World->SweepSingleByChannel(Floor,Above,Below,FQuat::Identity,ECC_Pawn,Shape,Query) &&
+                !Floor.bStartPenetrating && !Cast<APawn>(Floor.GetActor()) && GetCharacterMovement()->IsWalkable(Floor))
+                LandingZ = Floor.Location.Z + (GalleryStandOffset-Shape.GetCapsuleHalfHeight());
+            return FVector(Above.X,Above.Y,FMath::Min(LandingZ,Release.Z-1.));
+        };
+        Plan.Landing = EstimateLanding(110.);
+        if (StairHeight(Plan.Landing)>0.)
+        {
+            // A stair rail can be taller than the tread directly behind it.
+            // Prefer a clean path onto a tread along the same aim, keeping
+            // the original launch if no such path is found.
+            const auto ClearsTread = [&](const FVector& End)
+            {
+                const double TreadZ = StairHeight(End);
+                if (TreadZ<=0. || Release.Z-End.Z<MinVaultAimedDrop ||
+                    FMath::Abs(End.Z-GalleryStandOffset-TreadZ)>GetCharacterMovement()->MaxStepHeight) return false;
+                FVector From = Release;
+                for (int32 I=1; I<=12; ++I)
+                {
+                    const double T = I/12.;
+                    FVector To = FMath::Lerp(Release,End,T);
+                    To.Z = FMath::Lerp(Release.Z,End.Z,T*T);
+                    if (World->SweepTestByChannel(From,To,FQuat::Identity,ECC_Pawn,Shape,Query)) return false;
+                    From = To;
+                }
+                return true;
+            };
+            if (!ClearsTread(Plan.Landing))
+            {
+                for (double Travel : {172.,65.})
+                {
+                    const FVector End = EstimateLanding(Travel);
+                    if (!ClearsTread(End)) continue;
+                    Plan.Landing = End;
+                    break;
+                }
+            }
         }
-        if (!bClear) continue;
-        Out.Landing = End;
+        Out = Plan;
         return true;
     }
     return false;
@@ -634,10 +748,10 @@ float AOrcenFighter::LadderImpactFraction() const
 
 bool AOrcenFighter::ShouldClearLadder() const
 {
-    if (!IsGuard() || IsPriest() || Traversal()!=EOrcenTraversal::LadderUp ||
+    if (!IsGuard() || IsPriest() || LadderTravelDirection()!=1 ||
         HP <= OrcenTuning().KnifeDamage) return false;
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
-        if (It->IsGuard() && !It->Priest.bReturningOnLadder && It->Traversal()==EOrcenTraversal::LadderUp &&
+        if (It->IsGuard() && It->LadderTravelDirection()==1 &&
             It->LadderPhase < LadderPhase) return true;
     return false;
 }
@@ -771,15 +885,89 @@ void AOrcenFighter::LadderContact(const FVector& From, int32 Direction)
     if (LadderAudio.IsValid()) LadderAudio->StopDelayed(Wave->Duration);
 }
 
+void AOrcenFighter::ResolveLadderTraffic()
+{
+    if (!Kind || LadderReservedExit) return;
+    TArray<AOrcenFighter*,TInlineAllocator<8>> Climbers;
+    for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
+    {
+        if (!It->IsAlive() || !It->IsOnLadder()) continue;
+        if (It->LadderReservedExit) return;
+        Climbers.Add(*It);
+    }
+    if (Climbers.Num()<2) return;
+    Climbers.Sort([](const AOrcenFighter& A, const AOrcenFighter& B)
+    {
+        if (A.LadderPhase != B.LadderPhase) return A.LadderPhase < B.LadderPhase;
+        return A.GetActorLocation().Z < B.GetActorLocation().Z;
+    });
+    const int32 Index = Climbers.IndexOfByKey(this);
+    const int32 Direction = LadderTravelDirection();
+    const int32 Ahead = Index + Direction;
+    if (!Climbers.IsValidIndex(Ahead)) return;
+    AOrcenFighter* Opposing = Climbers[Ahead];
+    if (!Opposing->Kind || Opposing->LadderTravelDirection() != -Direction) return;
+    const auto* OwnCapsule = GetCapsuleComponent();
+    const auto* OtherCapsule = Opposing->GetCapsuleComponent();
+    const double Radius = OwnCapsule->GetScaledCapsuleRadius()+OtherCapsule->GetScaledCapsuleRadius();
+    const FVector Gap = Opposing->GetActorLocation()-GetActorLocation();
+    if (Gap.SizeSquared2D() >= FMath::Square(Radius)) return;
+    // Cylinder lengths plus the rounded ends at the current horizontal
+    // offset give the clearance for two actual climbing capsules.
+    const double Clearance = OwnCapsule->GetScaledCapsuleHalfHeight()+OtherCapsule->GetScaledCapsuleHalfHeight()-
+        Radius+FMath::Sqrt(FMath::Square(Radius)-Gap.SizeSquared2D());
+    if (FMath::Abs(Gap.Z) > Clearance + OrcenGallery::RungSpacing) return;
+
+    const int32 Lower = FMath::Min(Index,Ahead), Upper = FMath::Max(Index,Ahead);
+    auto ClearTime = [&](int32 Front, int32 Exit)
+    {
+        double Seconds = 0.;
+        const double HandOff = Exit > 0 ? OrcenGallery::LipSeconds : OrcenGallery::FootSeconds;
+        for (int32 I = Front; Climbers.IsValidIndex(I); I += Exit)
+        {
+            const auto* Guard = Climbers[I];
+            if (!Guard->Kind) return DBL_MAX;
+            // The front takes longest to reverse through the shaft. Each
+            // follower behind it must also clear the single-file dismount.
+            Seconds = FMath::Max(Seconds,Guard->LadderSecondsToEnd(Exit > 0)+FMath::Abs(I-Front)*HandOff);
+        }
+        return Seconds;
+    };
+    const int32 Exit = ClearTime(Lower,-1) <= ClearTime(Upper,1) ? -1 : 1;
+    const int32 First = Exit < 0 ? Lower : Upper;
+    const int32 OtherFront = Exit < 0 ? Upper : Lower;
+    // Drain both lines toward one end. The retreating line commits until
+    // dismount, and the advancing line keeps the exit closed to new entry.
+    for (int32 I = First; Climbers.IsValidIndex(I) && Climbers[I]->Kind; I += Exit)
+    {
+        auto* Guard = Climbers[I];
+        Guard->LadderYieldDirection = Guard->LadderReservedExit = Exit;
+        OrcenRecorder::Event(TEXT("ladder_yield"), *Guard, Climbers[OtherFront], Exit);
+    }
+    for (int32 I = OtherFront; Climbers.IsValidIndex(I) && Climbers[I]->Kind; I -= Exit)
+        Climbers[I]->LadderReservedExit = Exit;
+}
+
 void AOrcenFighter::AdvanceLadder(float Dt)
 {
+    if (LadderDismountClearance)
+    {
+        const FVector Pos = GetActorLocation(), Goal = *LadderDismountClearance;
+        const FVector Next = FMath::VInterpConstantTo(Pos,Goal,Dt,OrcenGallery::LadderApproachSpeed);
+        Face(Goal-Pos,Dt);
+        FHitResult Hit;
+        SetActorLocation(Next,true,&Hit);
+        if (Hit.bBlockingHit || Next.Equals(Goal,.1)) FinishLadderClimb();
+        return;
+    }
     if (AdvanceLadderFight(Dt)) return;
     const FOrcenClimb& Path = ClimbPath;
     const bool bDown = Path.Mode == EOrcenTraversal::LadderDown;
     const float MountSign = bDown ? -1.f : 1.f;
     // If the protector doubles back into our exit, give them the ladder.
     // Use the same swept reversal as the player, including mid-dismount.
-    if (IsPriest() && bLadderBlocked && !Priest.bReturningOnLadder)
+    ResolveLadderTraffic();
+    if (IsPriest() && bLadderBlocked && !LadderReservedExit && !Priest.bReturningOnLadder)
     {
         bool bFollower = false;
         for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
@@ -787,7 +975,7 @@ void AOrcenFighter::AdvanceLadder(float Dt)
                 bFollower = true;
         if (!bFollower) Priest.bReturningOnLadder = true;
     }
-    const FVector2D Intent = Kind ? FVector2D(0., Priest.bReturningOnLadder ? -MountSign : MountSign) :
+    const FVector2D Intent = Kind ? FVector2D(0., LadderTravelDirection()) :
         MovementAxes(Cast<APlayerController>(GetController()));
     const float Axis = FMath::Abs(Intent.Y)>.2 ? FMath::Clamp(float(Intent.Y),-1.f,1.f) : 0.f;
     // Backing into the ladder from the ground (or walking toward it on
@@ -798,8 +986,9 @@ void AOrcenFighter::AdvanceLadder(float Dt)
     else if (Axis==0.f && LadderReleaseSamples) --LadderReleaseSamples;
     else if (Axis!=0.f && (bLadderMounting || LadderReleaseSamples)) LadderReleaseSamples = 2;
     // A blocked exit can be abandoned by reversing toward the ladder.
-    if (bLadderBlocked && Axis*LadderExit<0.f) LadderExit = 0;
-    if (bLadderBlocked && bLadderMounting && Axis*MountSign<0.f)
+    const bool bCanReverse = bLadderBlocked || LadderYieldDirection != 0;
+    if (bCanReverse && Axis*LadderExit<0.f) LadderExit = 0;
+    if (bCanReverse && bLadderMounting && Axis*MountSign<0.f)
     {
         bLadderMounting = false;
         bReturningToMount = true;
@@ -809,7 +998,11 @@ void AOrcenFighter::AdvanceLadder(float Dt)
     bLadderBlocked = false;
     LadderMotion = bLadderMounting ? MountSign : LadderExit ? float(LadderExit) :
         LadderReleaseSamples ? 0.f : Axis;
-    if (LadderMotion == 0.f) return;
+    if (LadderMotion == 0.f)
+    {
+        LadderBlockedTime = 0.f;
+        return;
+    }
     const bool bUp = LadderMotion>0.f;
     const bool bExit = !bLadderMounting && (bUp ? LadderPhase>=UpperGrip : LadderPhase<=LowerGrip);
     const FVector Above = AboveRungs(Path);
@@ -827,6 +1020,7 @@ void AOrcenFighter::AdvanceLadder(float Dt)
     auto Hold = [&]
     {
         bLadderBlocked = true;
+        LadderBlockedTime += Dt;
         LadderMotion = 0.f;
     };
     const auto CanStand = [&](FVector At)
@@ -931,6 +1125,7 @@ void AOrcenFighter::AdvanceLadder(float Dt)
     FHitResult Hit;
     SetActorLocation(Next,true,&Hit);
     if (Hit.bBlockingHit && !Next.Equals(GetActorLocation(),.1)) return Hold();
+    LadderBlockedTime = 0.f;
     LadderPhase = U;
     LadderContact(From,LadderExit && U==Limit ? 0 : bUp ? 1 : -1);
     if (U>=LowerGrip && U<=UpperGrip) bReturningToMount = false;
@@ -948,21 +1143,51 @@ void AOrcenFighter::AdvanceLadder(float Dt)
         HeldExitInput = Intent.GetSafeNormal();
         LadderReleaseSamples = 2;
     }
+    if (LadderReservedExit && Kind)
+    {
+        const FVector Away = bUp ? -FVector::ForwardVector : FVector::ForwardVector;
+        const double Space = 2. * GetCapsuleComponent()->GetScaledCapsuleRadius() + 20.;
+        for (const FVector& Direction : {Away,FVector::RightVector,-FVector::RightVector})
+        {
+            const FVector At = Next + Direction * Space;
+            if (!ClearStep(At)) continue;
+            LadderDismountClearance = At;
+            return;
+        }
+    }
+    FinishLadderClimb();
+}
+
+void AOrcenFighter::FinishLadderClimb()
+{
+    LadderDismountClearance.Reset();
     GetCharacterMovement()->SetMovementMode(MOVE_Walking);
-    OrcenRecorder::Event(TEXT("ladder_complete"), *this, nullptr, Next.Z);
+    OrcenRecorder::Event(TEXT("ladder_complete"), *this, nullptr, GetActorLocation().Z);
     SetAction(EOrcenAction::Idle);
 }
 
 void AOrcenFighter::AdvanceGalleryMove()
 {
     const FOrcenClimb& Path = ClimbPath;
-    const double T = ActionProgress();
+    const auto* Move = GetCharacterMovement();
     const FVector Release = VaultRelease(Path);
-    FVector Next = FMath::Lerp(Path.Start, Path.Approach, FMath::SmoothStep(0., .18, T));
-    Next.Z = FMath::Lerp(Path.Start.Z, Release.Z, FMath::SmoothStep(.18, .58, T));
-    Next = FMath::Lerp(Next, Release, FMath::SmoothStep(.58, 1., T));
+    const FVaultTiming Timing(Path);
+    const double Time = ActionProgress()*Timing.Total();
+    const double Drop = Release.Z-Path.Landing.Z;
+    const double Seconds = FMath::Sqrt(2.*FMath::Max(Drop,MinVaultAimedDrop)/-Move->GetGravityZ());
+    const FVector Drift = (Path.Landing-Release).GetSafeNormal2D() * (FVector::Dist2D(Release,Path.Landing)/Seconds);
+    const double Brace = Timing.Brace>.001 ? FMath::SmoothStep(0.,Timing.Brace,Time) : 1.;
+    const double Lift = FMath::SmoothStep(Timing.Brace,Timing.Brace+Timing.Lift,Time);
+    const double Cross = FMath::Clamp((Time-Timing.Brace-Timing.Lift)/Timing.Cross,0.,1.);
+    const double Run = FVector::Dist2D(Path.Approach,Release);
+    // Give the pull-over a nonzero exit tangent, so it carries into the
+    // fall instead of stopping at the instant the capsule is released.
+    const double Tangent = FMath::Clamp(Drift.Dot(Path.Forward)*Timing.Cross/Run,0.,1.);
+    FVector Next = FMath::Lerp(Path.Start,Path.Approach,Brace);
+    Next.Z = FMath::Lerp(Path.Start.Z,Release.Z,Lift);
+    Next = FMath::Lerp(Next,Release,Cross*Cross*((3.-Tangent)+(Tangent-2.)*Cross));
     SetActorRotation(FQuat::Slerp(Path.Facing, Path.Forward.Rotation().Quaternion(),
-        FMath::SmoothStep(0., .19, T)));
+        FMath::SmoothStep(0.,FMath::Max(.10,Timing.Brace),Time)));
     FHitResult Hit;
     SetActorLocation(Next, true, &Hit);
     if (Hit.bBlockingHit && !Next.Equals(GetActorLocation(), .1))
@@ -971,11 +1196,8 @@ void AOrcenFighter::AdvanceGalleryMove()
         return;
     }
     if (ActionRemaining() > SMALL_NUMBER) return;
-    auto* Move = GetCharacterMovement();
-    const double Drop = Next.Z - Path.Landing.Z;
-    const double Seconds = FMath::Sqrt(-2.*Drop / Move->GetGravityZ());
-    Move->SetMovementMode(MOVE_Falling);
-    Move->Velocity = Path.Forward * (FVector::Dist2D(Next,Path.Landing)/Seconds);
+    GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+    GetCharacterMovement()->Velocity = Drift;
     OrcenRecorder::Event(TEXT("vault_release"), *this, nullptr, Drop);
     SetAction(EOrcenAction::Idle);
 }

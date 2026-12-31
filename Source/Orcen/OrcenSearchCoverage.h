@@ -14,6 +14,9 @@ namespace OrcenRoutes
     // Equivalent centimetres at Speed. Divide by Speed for elapsed seconds.
     double DirectCost(UWorld* World, FVector From, FVector To, double Speed);
     double WalkingDistance(UWorld* World, FVector From, FVector To, double Speed, FVector* First = nullptr);
+    // Capsule-centre waypoints along the static route at Speed, including
+    // both endpoints. Clears Out and returns false if no route is supported.
+    bool ForecastPath(UWorld* World, FVector From, FVector To, double Speed, TArray<FVector>& Out);
     const TArray<FVector>& GetCorners(UWorld* World, bool bGallery = false);
 }
 
@@ -39,12 +42,13 @@ namespace OrcenCoverage
     bool OpenView(UWorld* World, const FVector& From, const FVector& To,
         const FCollisionQueryParams& Params, double EyeHeight = 50.);
 
-    enum class EDebugMark : uint8 { Blocked, Visible, Past, Unchecked };
+    enum class EDebugMark : uint8 { Blocked, Visible, Past, Unchecked, UncheckedVisible };
     struct FDebugCounts
     {
         int32 Visible = 0, Past = 0, Unchecked = 0, UncheckedGallery = 0;
     };
     inline const FColor VisibleColor(38,250,206), PastColor(97,145,206), UncheckedColor(255,170,28);
+    inline const FColor UncheckedVisibleColor(255,221,124);
 
     // Passing the HUD draws the same classification as the counters. Both
     // queries are read-only and independent of the planner's sampling clock.

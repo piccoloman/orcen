@@ -26,6 +26,8 @@ namespace OrcenMenu
             // Before group scaling this was labelled "Search radius   cm".
             if (Value == &OrcenTuning().SearchRadius) return TEXT("Search_radius___cm");
             if (Value == &OrcenTuning().DetectTime) return TEXT("Time_to_spot___s");
+            if (Value == &OrcenTuning().SightDistance) return TEXT("Sight_range___cm");
+            if (Value == &OrcenTuning().SightAngle) return TEXT("Sight_cone___deg");
             return Name.Replace(TEXT(" "), TEXT("_"));
         }
         float Read() const { return Value ? *Value : Toggle && *Toggle ? 1.f : 0.f; }
@@ -122,8 +124,6 @@ namespace OrcenMenu
             Number(TEXT("Takedown reach   cm"),V.StealthReach,80,300,5);
             Number(TEXT("Takedown duration   s"),V.TakedownDuration,.3f,3.f,.05f);
             Number(TEXT("Alarm radius   cm"),V.AlertRadius,0,3500,50);
-            Number(TEXT("Sight range   cm"),V.SightDistance,100,3000,50);
-            Number(TEXT("Sight cone   deg"),V.SightAngle,10,260,5);
             Number(TEXT("Patrol detection   s"),V.DetectTime,.10f,4,.05f);
             Number(TEXT("Search detection   s"),V.SearchDetectTime,.05f,3.95f,.05f);
             Number(TEXT("Hearing range   cm"),V.HearingDistance,0,1600,25);
@@ -157,6 +157,18 @@ namespace OrcenMenu
             Number(TEXT("Healing   HP/s"),V.PriestHealRate,0,50,.5f);
             Number(TEXT("Healing range   cm"),V.PriestHealRange,100,2000,25);
             Number(TEXT("Idle aid range   cm"),V.PriestAidRange,100,2500,25);
+            Page(TEXT("Vision cones"));
+            auto Cone = [&](FString Name, float& Distance, float& Angle, float& Rate,
+                            float MinDistance, float MaxDistance, float Step)
+            {
+                Number(Name + TEXT(" range   cm"),Distance,MinDistance,MaxDistance,Step);
+                Number(Name + TEXT(" cone   deg"),Angle,10,260,5);
+                Number(Name + TEXT(" detection   x"),Rate,.05f,4.f,.05f);
+            };
+            Cone(TEXT("Standard"),V.SightDistance,V.SightAngle,V.SightRate,100,3000,50);
+            Cone(TEXT("Long"),V.LongSightDistance,V.LongSightAngle,V.LongSightRate,100,5000,50);
+            Cone(TEXT("Peripheral"),V.PeripheralSightDistance,V.PeripheralSightAngle,V.PeripheralSightRate,50,3000,25);
+            Cone(TEXT("Close"),V.CloseSightDistance,V.CloseSightAngle,V.CloseSightRate,25,1000,25);
             return P;
         }();
         return Data;
@@ -456,7 +468,7 @@ void AOrcenHUD::DrawMenu()
                 *Item.Value*.01f*FMath::Sqrt(float(Count))),X+12,TextY+1,Gold,.88f,true);
         }
         if (Item.Value == &OrcenTuning().DetectTime || Item.Value == &OrcenTuning().SearchDetectTime)
-            Label(FString::Printf(TEXT("Crouched   %.2f s"),*Item.Value*2.f),X+12,TextY+1,Gold,.88f,true);
+            Label(FString::Printf(TEXT("1x sneak %.2fs"),*Item.Value*2.f),X+12,TextY+1,Gold,.88f,true);
         if (Item.Value == &OrcenTuning().RollStaminaCost || Item.Value == &OrcenTuning().ParryStaminaCost)
         {
             const bool Parry = Item.Value == &OrcenTuning().ParryStaminaCost;

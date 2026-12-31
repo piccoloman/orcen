@@ -78,7 +78,7 @@ TConstArrayView<FOrcenGuardSpawn> AOrcenGameMode::DefaultBystanderRoster() const
         // Watch the caster's back from beside the chapel's center aisle.
         {7, {1660,245,GalleryStandOffset}, -135},
         // The west side of the upper gallery overlooks the ladder exit.
-        {8, {-OuterX+90.,LadderY-225.,DeckZ+GalleryStandOffset}, 5}
+        {8, {-OuterX+90.,LadderY-225.,DeckZ+GalleryStandOffset}, 12}
     };
     return Bystanders;
 }
@@ -96,7 +96,7 @@ void AOrcenGameMode::BeginPlay()
         {4, {1400,0,100}, 180},
         {2, {-1780,-1495,OrcenGallery::DeckZ+100}, 0, {1340,0,0}},
         {1, {-2155,710,OrcenGallery::DeckZ+100}, -90, {0,-1910,0}},
-        {5, {390,-645,100}, 180}
+        {5, {390,-645,100}, -160}
     };
     const bool bFixture = FParse::Param(FCommandLine::Get(),TEXT("OrcenDemoRoster"));
     auto Spawn = [this](const FOrcenGuardSpawn& Entry)

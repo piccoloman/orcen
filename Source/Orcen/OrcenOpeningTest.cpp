@@ -3,6 +3,7 @@
 #if !UE_BUILD_SHIPPING
 #include "OrcenRecorder.h"
 #include "OrcenSearchCoverage.h"
+#include "OrcenVision.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
@@ -66,8 +67,9 @@ void AOrcenFighter::RunOpeningTest()
         Check(T.bEnableAI && FVector::Dist2D(Pos,{-1800,0,98}) < 1. &&
             Sentry->IsAlive() && FVector::Dist2D(Body,{-950,0,98}) < 1. && Sentry->GetActorForwardVector().X > .99,
             TEXT("ordinary west gate start behind the first sentry"));
-        Check(FMath::PointDistToSegment(Pos, Patrol->Home, Patrol->PatrolEnd) > T.SightDistance,
-            TEXT("the idle player at spawn stays outside the patrol's sight range"));
+        const FVector ToGate = Pos-Patrol->GetActorLocation();
+        Check(OrcenVision::Evaluate(Patrol->GetActorForwardVector(),ToGate,T).Rate <= 0.f || !Patrol->HasSight(this),
+            TEXT("the south patrol cannot see the idle player at the west gate"));
         OrcenTrial::Watch(GetWorld(),FVector(-980,0,80),true);
         Send(EKeys::Gamepad_FaceButton_Left, IE_Pressed,1.f);
         Send(EKeys::Gamepad_FaceButton_Right, IE_Pressed,1.f);
@@ -118,12 +120,11 @@ void AOrcenFighter::RunOpeningTest()
         Incident = Patrol->SearchPartyId();
         const FVector Guard = Patrol->GetActorLocation();
         const FVector Delta = Body - Guard;
-        const bool InView = Delta.Size2D() <= T.SightDistance && FVector::DotProduct(
-            Patrol->GetActorForwardVector(), Delta.GetSafeNormal2D()) >= FMath::Cos(FMath::DegreesToRadians(T.SightAngle*.5f));
+        const bool InView = OrcenVision::Evaluate(Patrol->GetActorForwardVector(),Delta,T).Rate > 0.f;
         const bool Clear = !GetWorld()->LineTraceTestByChannel(Guard + FVector(0,0,50),Body - FVector(0,0,70),
             ECC_Visibility,OrcenCoverage::SightQuery(GetWorld()));
         UE_LOG(LogTemp,Display,TEXT("Opening discovery %.2fs, player %s, patrol %s, corpse %.1f cm away"),
-            Found,*Pos.ToString(),*Guard.ToString(),Delta.Size2D());
+            Found,*Pos.ToString(),*Guard.ToString(),Delta.Size());
         Check(Released > 0.f && Time - Released > 2.f && Time - Released < 8.f &&
             FVector::Dist2D(Guard,Patrol->Home) > 300.,TEXT("a moving patrol gives time to leave after recovery"));
         Check(Incident && Patrol->IsSearchLeader() && InView && Clear &&

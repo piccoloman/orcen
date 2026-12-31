@@ -51,16 +51,16 @@ Nonlethal damage lets both sides finish swings, counters, ladder attacks and spe
 | Parry | 10 even on a miss | A tap covers 0.18 s. **Parry held** extends it for 30/s. A full bar lasts 3.18 s. |
 
 - **Parry twice.** Face a melee strike, even the heavy’s. Bolts bypass a parry. Movement can steer the blade up to 30° in total. Release and press again after each success. Two successes within 0.60 s start the amber **PARRY** countdown. During that 0.60 s cooldown you can still counter, attack or roll.
-- **Watch the bar.** An amber notch means you can’t afford a roll. A rejected press costs nothing. Walking, resting and attacking restore 25/s. Rolls, parries and the 0.30 s recovery after a miss pause regeneration. By default, exhaustion slows walking and crouch-walking by 15%. Normal speed and sprinting return at 25% stamina.
+- **Watch the bar.** An amber notch means you can’t afford a roll. A rejected press costs nothing. Walking, resting and ordinary attacks restore 25/s. Start a knife swing while sprinting, then release sprint. The bar still drains at the sprint rate through windup, strike and recovery. Rolls, parries and the 0.30 s recovery after a missed parry pause regeneration. By default, exhaustion slows walking and crouch-walking by 15%. Normal speed and sprinting return at 25% stamina.
 - **Check a late roll.** Teal means full protection. As the bar turns gold, the label shows incoming damage. A heavy hit at 405 ms deals 18 and can interrupt the roll.
 
 ## Crouch cover
 
-**Hide under the desk.** From spawn, go left past the shrine to the desk under the gallery. Crouch and enter from the side facing the starting gate. The back and both sides block sight and knife strikes. Try hiding before a patrol arrives, then let a guard see you enter. A pursuer can duck through the opening and attack you inside.
+**Hide under the desk.** From spawn, go left past the shrine to the desk under the gallery. Crouch and enter from the side facing the starting gate. Stop and look up, down and side to side. The third-person camera stays lowered as you aim. Back out and re-enter while crouched to see the camera ease back up and lower again. The back and both sides block sight and knife strikes. Try hiding before a patrol arrives, then let a guard see you enter. A pursuer can duck through the opening and attack you inside.
 
 **Cross the low passage.** From spawn, go right past the shrine and reliquary to the stone tunnel with amber lights. Walk up to either entrance standing to check that the roof stops you. Crouch-walk through and press crouch again midway. The fighter stays low. Try crouch-sprinting back through from the other end.
 
-**Watch for Low clearance.** Face a pursuer and press **RB** or **left mouse** to swing while crouched. Guards can follow through the passage and strike back. Approach an unaware guard from behind and watch for **Silent kill**. The same attack button performs a takedown while you stay low. Move clear to stand, parry, roll or climb.
+**Watch for Low clearance.** Face a pursuer and press **RB** or **left mouse** to swing while crouched. Wait just inside a clear opening and watch a guard swing from outside if you’re in reach. Solid panels stop both fighters’ blades. A guard can also follow through the passage and strike back. Approach an unaware guard from behind and watch for **Silent kill**. The same attack button performs a takedown while you stay low. Move clear to stand, parry, roll or climb.
 
 ## Gallery
 
@@ -72,21 +72,23 @@ Nonlethal damage lets both sides finish swings, counters, ladder attacks and spe
 
 **Test the rail.** Crouch-walk and crouch-sprint behind the stone rail on the gallery, either straight flight, the spiral or the turning stairs. Try standing in the same spot. A guard across the courtyard or below at a shallow angle can see your head. Watch for exposed angles at the ladder opening and the ends of the stairs.
 
-**Vault onto or off stairs.** Face the rail and press **A** or **Space** when **Vault Rail** appears. From the gallery, try the long side or short end of a stairwell, or drop onto the lower spiral steps. From the stairs, face out over the rail toward the courtyard. You can stay crouched through the landing. If a guard or obstacle blocks the drop, move along the rail to find a clear landing.
+**Vault onto or off stairs.** Approach a rail straight on or diagonally and press **A** or **Space** when **Vault Rail** appears. Compare a vault close to the rail with one that needs a step to brace. From the gallery, try the long side or short end of a stairwell, or drop onto the lower spiral steps. From the stairs, approach the rail outward toward the courtyard. Try vaulting with a guard below. A clear route through release lets you vault, and normal falling collision handles contact below. You can stay crouched through the landing.
 
 **Drop behind the caster.** At the chapel’s red double doors, line up with the center seam and face the starting gate. Crouch, approach a straight section and use **Vault Rail**. Release movement during the drop. You can be seen in the air but land quietly, still crouched. If the caster is in position, creep straight ahead about 2 m for **Silent kill**. Watch for **WITNESS** behind the caster to shout if they see you land the killing blow.
 
 ## Ladder
 
-Step diagonally back and left from spawn to find the brass ladder. Two amber lights mark the opening above. A full crossing takes about 3.25 s. Guards can choose any of the staircases as your position and travel times change.
+Step diagonally back and left from spawn to find the brass ladder. Two amber lights mark the opening above. A full crossing takes about 3.25 s. Guards compare the ladder with the stairs as your position, travel times and ladder traffic change.
 
-1. **Pause under the lip.** Grab the ladder, climb to about 40% and release movement. Up and down stay the same as you pan. Resume or reverse. Just past halfway, your head rises into view from the gallery. Within 2.25 m of the opening, a guard facing you can look all the way down.
-2. **Slip behind Sentry II.** Toggle crouch before mounting or on the rungs. **Silent climb** keeps your speed and head height unchanged. Resume as the sentry passes around 9 s. Keep moving through the exit. The final pull is automatic. Release or change direction to walk away crouched.
+1. **Pause under the lip.** Grab the ladder, climb to about 40% and release movement. Up and down stay the same as you pan. Resume or reverse. While climbing upright, watch your head rise into view from the gallery. A guard facing the opening from nearby can look down. Guards below can still see you when they have a clear view, even when you’re crouched.
+2. **Slip behind Sentry II.** Toggle crouch before mounting or on the rungs. **Silent climb** keeps your pace and lowers your head below the gallery lip until the final pull. A ladder strike can expose you sooner. Resume as the sentry passes around 9 s. Keep moving through the exit. The final pull is automatic. Release or change direction to walk away crouched.
 3. **Make noise on the return.** Reverse during an audible descent. A listener can redirect toward the other landing. Stepping off makes a footstep. Steps within 2.5 m of an exit can correct a wrong guess. Holding still or pushing against a blocked rung is silent.
 
 **Let the collaborator see the takedown.** On a fresh run, climb quietly behind Sentry II as in step 2. Follow while crouched and attack when **Silent kill** appears just south of the upper landing. **COLLABORATOR** watches the patrol from the back edge of the gallery and may seek a guard if the shout goes unanswered.
 
-**Entry blocked** means there’s no room for the first grip. A crowded far exit still allows entry. If **Blocked** on the ladder, reverse or fight. Aim up or down to choose a side, or attack the nearest opponent in reach. Watch both landings. Landing a hit gives you away to that guard. Between attacks, a blow briefly stuns a climber and a bolt can knock a lone climber off.
+**Contest the rungs.** Try entering from each end when another climber is partway across. **Entry blocked** means there’s no room for the first grip. A crowded far exit still allows entry. If **Blocked** on the ladder, reverse or fight. Aim up or down to choose a side, or attack the nearest opponent in reach. Landing a hit gives you away to that guard. Between attacks, a blow briefly stuns a climber and a bolt can knock a lone climber off.
+
+**Watch guards meet.** Draw guards toward opposite ends and watch which climber yields. When allies meet on the ladder, the one who can clear it sooner should back toward their landing so the other can pass. Guards approaching a busy ladder may take the stairs if that route is quicker.
 
 **Hold the top.** Guards follow as soon as space opens. A leader with a climber behind can pull over either side of the rail to clear the exit. Strike during the move. If all exits are blocked or the guard has 20 HP or less, expect a swing from the rungs.
 
@@ -108,20 +110,33 @@ Step diagonally back and left from spawn to find the brass ladder. Two amber lig
 
 **Test a witness.** Find **WITNESS** behind the caster and north of the center aisle. Try the [caster takedown](#gallery) or let them see both you and someone you strike. On a fresh run, attack the witness and watch them flee. A stray caster bolt can also make them flee. They report attacks they attribute to you.
 
-**Follow a collaborator’s report.** Find **COLLABORATOR** on the upper gallery just south of the west ladder. Try the [Sentry II takedown](#ladder). When a shout goes unanswered, watch them visit guard posts and patrol endpoints. During a search, a collaborator can relay a recent sighting when a nearby guard requests an update. Even a quiet pass in view can give them a sighting to share. They return to their own post after reporting.
+**Compare a quiet pass with noisy pursuit.** Walk behind a neutral civilian and watch them carry on. After a witness flees or a collaborator sets out for help, try following close behind at a run. They can hear you and keep moving, with any new shout tied to a sighting or attack. Break contact and come back quietly if you want another chance at a rear takedown.
+
+**Follow a collaborator’s report.** Find **COLLABORATOR** on the upper gallery just south of the west ladder. Try the [Sentry II takedown](#ladder) and listen for the shout. Stay in view briefly, then break sight and come back into view without attacking again. Listen for a fresh shout when they see you return. If no guard acknowledges the shout, watch the collaborator check guard posts and patrol endpoints again. During a search, a nearby guard can ask them to relay a recent sighting, even from a quiet pass. They return to their own post after reporting.
 
 The criminal, bystander and collaborator are optional encounters. Victory still depends on defeating the guards and priest.
 
 ## Detection
 
-The gold bar under a guard’s health tracks recognition in a 135° cone out to 14.5 m. Break sight before it fills to reset progress. Crouch-walk or crouch-sprint behind a tomb or prayer desk. A guard on the same floor can see you if you stand or move beyond the edge. Use a pier or shrine for standing cover.
+The gold bar under a guard’s health tracks recognition. Range includes height differences. The cone angle measures how far to either side of the guard’s facing you are. In overlapping cones, only the fastest rate applies. Progress carries across cones while you stay visible. Break sight to reset it before the guard recognizes you.
+
+| Sight cone | Range | Full angle | Recognition rate |
+| --- | ---: | ---: | ---: |
+| Standard | 14.5 m | 135° | 1× |
+| Long | 24 m | 30° | 0.6× |
+| Peripheral | 5 m | 160° | 0.75× |
+| Close | 1.5 m | 180° | 1× |
+
+Crouch-walk or crouch-sprint behind a tomb or prayer desk. A guard can see you if you stand or move beyond the edge. Use a pier or shrine for standing cover. At the standard or close rate, these are the default recognition times.
 
 | Guard state | Standing | Crouched | Head only |
 | --- | ---: | ---: | ---: |
 | Patrol | 0.50 s | 1.00 s | 1.50 s |
 | Search | 0.25 s | 0.50 s | 0.75 s |
 
-Seeing both attacker and victim at the killing blow skips the delay, even for a silent kill. Finding the body later, hearing a report or witnessing friendly fire gives no instant recognition. A guard who already recognized you needs only a fresh clear view until the encounter restarts.
+A guard who survives your knife hit recognizes you immediately, even if you struck from behind. Other guards still react to their own senses and calls. Seeing both attacker and victim at the killing blow skips the delay, even for a silent kill. Finding the body later, hearing a report or witnessing friendly fire gives no instant recognition. During a search, a guard who already knows you reacquires you immediately in clear standard or close view. A long-only or peripheral-only view still fills the bar at the usual search detection rate. Confirmed pursuit works as before.
+
+**Test the edge of a guard’s view.** Cross an idle guard’s peripheral cone in the open and watch for them to turn toward you. Break sight behind cover before they confirm the glimpse to cut off the report.
 
 | Marker | Watch for |
 | --- | --- |
@@ -133,7 +148,7 @@ Seeing both attacker and victim at the killing blow skips the delay, even for a 
 
 **Compare sounds.** Steps carry 4 m, rolls and climbing 6 m. Stone halves those distances. Stand still or crouch to move quietly. A patrol can check a sound alone for up to 4 s within 3.4 m.
 
-**Try a rear approach after fighting.** A guard can remember an audible step or roll within 2 m across clear ground through a stagger or recovery. Allow 0.30 s for a half turn toward that spot. Slip away silently and return after the first post-melee inspection, about 1.05 s. Wait for a scan and a takedown prompt. A fresh call can interrupt your approach.
+**Try a rear approach after fighting.** A guard can remember a close audible step or roll through a stagger or recovery. Even from behind, those sounds can spoil a takedown. Slip away and return quietly after the first post-melee inspection. Wait for a scan and a takedown prompt. A fresh call can interrupt your approach.
 
 ## Search
 
@@ -141,13 +156,13 @@ Seeing both attacker and victim at the killing blow skips the delay, even for a 
 
 **Watch for a redirect.** During a chase, a pursuer follows their own sighting for at least 0.45 s after losing you. Follow-up reports need at least 1.25 s between calls and a change of at least 1 m. When everyone loses sight, the chase leader can call out one final correction to nearby pursuers with older information. Change course while the listener reacts and watch where they go.
 
-**Watch the clock.** The first guard to reach the latest report within 30 cm takes the lead and starts an 18 s sweep. Try breaking sight on the stairs with the last witness at the back of the group. Helpers join with a clear approach within 2.2 m of the spot or active leader. A stalled guard can abandon an approach after 24 s without progress.
+**Watch the clock.** The first guard to reach the latest report within 30 cm takes the lead and starts an 18 s search. Try breaking sight on the stairs with the last witness at the back of the group. Helpers join with a clear approach within 2.2 m of the spot or active leader. A stalled guard can abandon an approach after 24 s without progress.
 
 **Follow a stair sighting.** Let a guard see you moving on the spiral or turning stairs, then break sight around a bend. The search follows the flight toward the likely landing. If you disappear before reaching the stairs, the guards work from your last sighting. Let them see you again to redirect the search.
 
 **Watch where they look.** Break contact while moving in one direction, then double back out of view. When the guards infer a direction, the sweep extends by a quarter of its current radius along that bearing. With one guard at default range, the search boundary reaches 12.5 m forward when the extension starts at the report. Cover and available routes still affect which hiding places the guards can check.
 
-The priest trails the search leader and can check ground visible from the escort route. Sector assignments and the radius depend on the searching guards.
+The priest trails the search leader and checks ground visible from the escort route using the same vision cones. Briefly cross the edge of the priest’s vision, then break sight before confirmation. If the glimpse lasted long enough, the priest can tip off their protector within shout range and follow as that guard investigates. The protector’s own evidence takes priority. Other guards keep searching from the same report and deadline. A confirmed sighting can still trigger a shared call. Sector assignments and the radius depend on the searching guards.
 
 | Guards searching | 1 | 2 | 3 | 4 | 5 | 6 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -155,6 +170,10 @@ The priest trails the search leader and can check ground visible from the escort
 
 The base radius scales with the square root of the participating guard count. Watch guards trade destinations or pass on the stairs. They favor unseen ground and can return upstairs if time allows. The floor beneath a gallery and the deck above count separately.
 
-**Draw one guard away.** Show yourself to a searcher for at least 0.06 s, then hide before recognition. That guard can spend up to 3 s approaching the last visible point and 0.6 s looking around. The party keeps the same report and deadline.
+**Watch the route as well as the stop.** Turn on [search coverage](Development.md#inspect-search-coverage) after guards inspect your last reported position. Watch for a turn or a short step to see nearby unchecked ground. If two routes would reveal the same ground, a guard may change course or skip a stop once someone else sees it. Clear standard and close views count right away. Long-only or peripheral-only views count after one observer has a continuous clear view for long enough to recognize a crouched player. Some hiding places can stay unchecked when time runs out.
 
-**Leave another body.** A patrol approaches a body before calling. The priest calls immediately and seeks help if unanswered. A new body adds 6 s to the default sweep, including discoveries made during pursuit. The same body adds time only once.
+**Watch for another sweep.** Once the party has seen every spot, those spots become unchecked and the guards’ previous destinations clear. The same leader and deadline carry over. Guards choose where to look from their current positions and can revisit earlier vantage points.
+
+**Draw one guard away.** Show yourself to a searcher for at least 0.06 s, then hide before they confirm the sighting. If the guard already knows you, stay at long range or on the edge of their vision and outside their standard and close cones. The guard can spend up to 3 s approaching the last visible point and 0.6 s looking around. The party keeps the same report and deadline.
+
+**Leave another body.** A patrol approaches a body before calling. The priest calls immediately and seeks help if unanswered. A new body adds 6 s to the search clock by default, including discoveries made during pursuit. The same body adds time only once.

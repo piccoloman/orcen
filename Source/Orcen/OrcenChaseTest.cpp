@@ -1,6 +1,7 @@
 #include "OrcenFighter.h"
 
 #if !UE_BUILD_SHIPPING
+#include "OrcenVision.h"
 #include "OrcenVisuals.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -61,7 +62,10 @@ void AOrcenFighter::RunChaseTest()
         Place(Above,{-2045.,-155.,518.15},-36.);
         Place(Ground,{-2150.,1000.,98.15},-124.);
         bool HeadOnly=false;
-        Check(Above->HasSight(this,false,&HeadOnly) && !HeadOnly && Ground->GetDistanceTo(this) > T.SightDistance &&
+        const auto AboveVision = OrcenVision::Evaluate(Above->GetActorForwardVector(),First-Above->GetActorLocation(),T);
+        const auto GroundVision = OrcenVision::Evaluate(Ground->GetActorForwardVector(),First-Ground->GetActorLocation(),T);
+        Check(Above->HasSight(this,false,&HeadOnly) && !HeadOnly &&
+            FMath::IsNearlyEqual(AboveVision.Rate,T.SightRate) && GroundVision.Rate <= 0.f &&
             Above->GetDistanceTo(Ground) < T.AlertRadius, TEXT("only the guard at the ladder gap can see the crouched player"));
         Above->UpdateEnemy(T.DetectTime*2.f-.01f,this);
         Check(!Ground->bAlerted && !Above->bHasContact,TEXT("an incomplete crouched sighting stays private"));
@@ -135,7 +139,9 @@ void AOrcenFighter::RunChaseTest()
         TEXT("seeing the fallen witness extends the search at the location the survivor actually received"));
     Ground->EndSearch();
     auto* Heavy = G[3];
-    const FVector OldSpot(-850.,0.,98.15), FarSpot(1230.,0.,98.15);
+    // Put the new sighting beyond every cone of the former lead at its
+    // old report. The new witness can still return within shouting range.
+    const FVector OldSpot(-850.,0.,98.15), FarSpot(1700.,0.,98.15);
     Place(Ground,{-1150.,0.,98.15},0.);
     Place(Heavy,{-200.,0.,98.15},180.);
     SetActorLocation(OldSpot);
@@ -157,6 +163,7 @@ void AOrcenFighter::RunChaseTest()
     Ground->UpdateEnemy(.3f,this);
     Check(Heavy->IsSearchLeader() && Heavy->SearchPartyId() == Chase && Heavy->bHasContact &&
         Ground->bInspecting && Ground->SearchPartyId() != Chase && Ground->LastKnown.Equals(OldSpot) &&
+        FVector::Dist(OldSpot,FarSpot) > OrcenVision::MaxRange(T) &&
         !Ground->bCanCall && !G[1]->bAlerted && !G[1]->bSearching,
         TEXT("an isolated former lead searches locally without relaying, while a witness continues the pursuit"));
     Place(Heavy,{450.,0.,98.15},0.);

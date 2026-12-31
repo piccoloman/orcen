@@ -6,11 +6,6 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 
-namespace OrcenCombat
-{
-    bool WithinArc(FVector Forward, FVector Displacement, float HalfAngle);
-}
-
 void AOrcenFighter::BystanderWitness(AOrcenFighter* Attacker, const AOrcenFighter* Victim)
 {
     if (!IsBystander() || !IsAlive() || !Attacker || !Victim) return;
@@ -20,22 +15,38 @@ void AOrcenFighter::BystanderWitness(AOrcenFighter* Attacker, const AOrcenFighte
         if (bAttacked && Bystander != EOrcenBystander::Criminal) BeginBystanderFlight(*Attacker);
         return;
     }
+    if (Bystander == EOrcenBystander::Criminal && !bAttacked) return;
+    bRecognizedPlayer = true;
+    ThreatAwarenessLeft = ThreatAwarenessDuration;
+    RecentThreatSound.Reset();
     if (Bystander == EOrcenBystander::Criminal)
     {
-        if (!bAttacked) return;
         if (!BystanderState.bRetaliating)
             OrcenRecorder::Event(TEXT("bystander_retaliates"), *this, Attacker);
         BystanderState.bRetaliating = bAlerted = bHasContact = true;
         LastKnown = ApproachPoint = Attacker->GetActorLocation();
+        BystanderState.RetaliationPoint = LastKnown;
         TimeUnseen = 0.f;
         return;
     }
 
-    RememberBystanderSighting(Attacker);
+    if (Bystander == EOrcenBystander::Collaborator)
+    {
+        BystanderState.ViolentAttacker = Attacker;
+        BystanderState.AttackerUnseenFor = 0.f;
+    }
+    ShoutBystanderReport(Attacker,Victim);
+    if (bAttacked) BeginBystanderFlight(*Attacker);
+}
+
+void AOrcenFighter::ShoutBystanderReport(AOrcenFighter* Player, const AOrcenFighter* Victim)
+{
+    // A returning attacker is a new sighting even at the same position.
+    RememberBystanderSighting(Player,!Victim);
     bBystanderReportDelivered = false;
     CallCue = OrcenTuning().ChaseReaction;
-    OrcenRecorder::Event(TEXT("bystander_shout"), *this, Victim);
-    DeliverBystanderReport(Attacker);
+    OrcenRecorder::Event(TEXT("bystander_shout"), *this, Victim ? Victim : Player);
+    DeliverBystanderReport(Player);
     if (bBystanderReportDelivered) BystanderState.bSeekingHelp = false;
     else if (Bystander == EOrcenBystander::Collaborator && !BystanderState.bSeekingHelp)
     {
@@ -49,7 +60,6 @@ void AOrcenFighter::BystanderWitness(AOrcenFighter* Attacker, const AOrcenFighte
             BystanderState.UncheckedPosts.AddUnique(It->PatrolEnd);
         }
     }
-    if (bAttacked) BeginBystanderFlight(*Attacker);
 }
 
 void AOrcenFighter::BeginBystanderFlight(const AOrcenFighter& Attacker)
@@ -138,35 +148,57 @@ void AOrcenFighter::UpdateBystander(float Dt, AOrcenFighter* Player)
 {
     if (!IsBystander() || !IsAlive() || IsHeld()) return;
     CallCue = FMath::Max(0.f, CallCue-Dt);
-    const FOrcenTuning& T = OrcenTuning();
     const FVector Pos = GetActorLocation();
-    const FVector Gap = Player ? Player->GetActorLocation()-Pos : FVector::ZeroVector;
-    const bool bInRange = Player && Player->IsAlive() && Gap.SizeSquared2D() <= FMath::Square(T.SightDistance);
-    const bool bInCone = bInRange && OrcenCombat::WithinArc(GetActorForwardVector(), Gap, .5f*T.SightAngle);
+    const auto Perception = SensePlayer(Player);
+    UpdateThreatAwareness(Dt,Perception);
+    bHasContact = bRecognizedPlayer && Perception.bClear;
     if (BystanderState.bRetaliating)
     {
-        const bool bClose = bInRange && bHasContact && Gap.Size2D() < 200. && HasMeleePath(Player);
-        bool bGlimpse = false;
-        if ((bInCone || bClose) && HasSight(Player,false,&bGlimpse) && !bGlimpse)
+        if (bHasContact)
         {
             TimeUnseen = 0.f;
-            bHasContact = true;
+            BystanderState.RetaliationPoint.Reset();
             LastKnown = ApproachPoint = Player->GetActorLocation();
             if (Action == EOrcenAction::Idle) UpdateMelee(Dt,Player);
             return;
         }
-        bHasContact = false;
+        // Give a rear hit one look back from where it landed after the
+        // stagger. Only a real sighting can then sustain retaliation.
+        const auto& RetaliationPoint = BystanderState.RetaliationPoint;
+        if (RetaliationPoint && Action == EOrcenAction::Stagger) return;
         TimeUnseen += Dt;
-        if (TimeUnseen < .25f) return;
+        if (TimeUnseen < .25f)
+        {
+            const auto& Look = RetaliationPoint ? RetaliationPoint : RecentThreatSound;
+            if (Action == EOrcenAction::Idle && Look)
+            {
+                const FRotator Toward(0.,(*Look-Pos).Rotation().Yaw,0.);
+                SetActorRotation(FMath::RInterpConstantTo(GetActorRotation(),Toward,Dt,OrcenTuning().CombatTurnRate));
+            }
+            return;
+        }
+        BystanderState.RetaliationPoint.Reset();
         BystanderState.bRetaliating = bAlerted = false;
         LastKnown = ApproachPoint = Home;
         ActivePassage = 0;
         RouteRefresh = 0.f;
     }
-    if (Bystander == EOrcenBystander::Collaborator && bInCone)
+    if (Bystander == EOrcenBystander::Collaborator)
     {
-        bool bGlimpse = false;
-        if (HasSight(Player,false,&bGlimpse) && !bGlimpse) RememberBystanderSighting(Player);
+        constexpr float LostSightTime = .4f;
+        const bool bKnowsViolentAttacker = Player && BystanderState.ViolentAttacker.Get() == Player;
+        if (Perception.bClear)
+        {
+            if (bKnowsViolentAttacker && BystanderState.AttackerUnseenFor >= LostSightTime)
+            {
+                OrcenRecorder::Event(TEXT("bystander_reacquired"), *this, Player);
+                ShoutBystanderReport(Player);
+            }
+            else RememberBystanderSighting(Player);
+            BystanderState.AttackerUnseenFor = 0.f;
+        }
+        else if (bKnowsViolentAttacker)
+            BystanderState.AttackerUnseenFor = FMath::Min(LostSightTime,BystanderState.AttackerUnseenFor+Dt);
     }
     if (IsBystanderSeekingHelp() && Player)
     {
