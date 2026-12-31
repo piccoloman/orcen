@@ -1,0 +1,647 @@
+#include "OrcenVisuals.h"
+
+#include "OrcenFighter.h"
+#include "OrcenArena.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimationPoseData.h"
+#include "Animation/AttributesContainer.h"
+#include "BonePose.h"
+#include "TwoBoneIK.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/PoseableMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
+UOrcenVisuals::UOrcenVisuals()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.TickGroup = TG_PostPhysics;
+}
+
+void UOrcenVisuals::BeginPlay()
+{
+    Super::BeginPlay();
+    AOrcenFighter* Fighter = CastChecked<AOrcenFighter>(GetOwner());
+    USkeletalMesh* Manny = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple"));
+    if (!ensure(Manny)) return;
+
+    Idle = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Unarmed/MM_Idle.MM_Idle"));
+    FallLoop = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Fall_Loop.MM_Fall_Loop"));
+    Land = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jump/MM_Land.MM_Land"));
+    SneakIdle = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Resistance/Crouch_Idle.Crouch_Idle"));
+    for (const TCHAR* Direction : { TEXT("Fwd"), TEXT("Bwd"), TEXT("Left"), TEXT("Right") })
+    {
+        const auto LoadClip = [Direction](const TCHAR* Prefix)
+        {
+            const FString Path = FString(Prefix) + Direction;
+            return LoadObject<UAnimSequence>(nullptr, *(Path + TEXT(".") + FPaths::GetCleanFilename(Path)));
+        };
+        Walk.Add(LoadClip(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Walk/MF_Unarmed_Walk_")));
+        Jog.Add(LoadClip(TEXT("/Game/Characters/Mannequins/Anims/Unarmed/Jog/MF_Unarmed_Jog_")));
+        SneakWalk.Add(LoadClip(TEXT("/Game/Characters/Resistance/Crouch_Walk_")));
+    }
+    Death = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Characters/Mannequins/Anims/Death/MM_Death_Front_01.MM_Death_Front_01"));
+    Body = NewObject<UPoseableMeshComponent>(Fighter, TEXT("CharacterBody"));
+    Body->SetupAttachment(Fighter->GetRootComponent());
+    Body->SetSkinnedAssetAndUpdate(Manny);
+    Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Body->SetCanEverAffectNavigation(false);
+    Body->SetRelativeLocationAndRotation(FVector(0, 0, -96), FRotator(0, -90, 0));
+    Body->RegisterComponent();
+
+    Knife = NewObject<UStaticMeshComponent>(Fighter, TEXT("Knife"));
+    Knife->SetupAttachment(Body, TEXT("hand_r"));
+    Knife->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Game/Props/Knife/SM_Knife/StaticMeshes/SM_Knife.SM_Knife")));
+    Knife->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Knife->SetCanEverAffectNavigation(false);
+    Knife->SetRelativeLocation(FVector(-7.6, 2.4, 0));
+    Knife->RegisterComponent();
+    Outfit(Fighter->Kind);
+    Animate(*Fighter, 0.f);
+}
+
+void UOrcenVisuals::Outfit(int32 Kind)
+{
+    CurrentKind = Kind;
+    static const FLinearColor Plate[] = {
+        {0.09f, 0.30f, 0.37f}, {0.92f, 0.74f, 0.48f}, {0.86f, 0.12f, 0.045f},
+        {0.24f, 0.21f, 0.20f}, {0.32f, 0.13f, 0.53f}, {0.045f, 0.68f, 0.32f}
+    };
+    const FLinearColor Color = Plate[FMath::Clamp(Kind, 0, 5)];
+    for (int32 Slot = 0; Slot < Body->GetNumMaterials(); ++Slot)
+    {
+        UMaterialInstanceDynamic* Paint = Body->CreateDynamicMaterialInstance(Slot, Body->GetSkinnedAsset()->GetMaterials()[Slot].MaterialInterface);
+        if (Paint)
+        {
+            Paint->SetVectorParameterValue(TEXT("Paint Tint"), Color);
+            Paint->SetVectorParameterValue(TEXT("LogoTint"), Kind == 5 ? FLinearColor(1.f,.8f,.25f) : FLinearColor::Black);
+        }
+    }
+    const float Width = Kind == 3 ? 1.32f : Kind == 2 ? .85f : 1.f;
+    Body->SetRelativeScale3D(FVector(Width, 1.f, Kind == 3 ? 1.09f : 1.f));
+    Knife->SetVisibility(Kind < 4);
+    Knife->SetRelativeScale3D(FVector(1, 1, Kind == 3 ? 1.4f : 1.f));
+    if (Kind == 5 && !Halo) MakePriestEffects();
+    if (Halo)
+    {
+        Halo->SetVisibility(Kind == 5);
+        ShowHealing(nullptr,0.f);
+    }
+}
+
+void UOrcenVisuals::MakePriestEffects()
+{
+    auto Attach = [&](UStaticMeshComponent* Part, UStaticMesh* Shape, UMaterialInterface* Surface, FLinearColor Color)
+    {
+        Part->SetupAttachment(GetOwner()->GetRootComponent());
+        Part->SetCollisionProfileName(TEXT("NoCollision"));
+        Part->SetCanEverAffectNavigation(false);
+        Part->SetCastShadow(false);
+        Part->SetStaticMesh(Shape);
+        if (auto* Paint = Part->CreateDynamicMaterialInstance(0,Surface))
+            Paint->SetVectorParameterValue(TEXT("Color"),Color);
+        Part->RegisterComponent();
+    };
+    // A thin circlet and four points distinguish the priest even between casts.
+    auto* Ring = NewObject<UInstancedStaticMeshComponent>(GetOwner());
+    Attach(Ring,LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cube.Cube")),
+        LoadObject<UMaterialInterface>(nullptr,TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")),
+        FLinearColor(3.f,1.65f,.26f));
+    Halo = Ring;
+    for (int32 I=0; I<24; ++I)
+    {
+        const FRotator Angle(0,15.*I,0);
+        Ring->AddInstance(FTransform(Angle,Angle.Vector()*18.,FVector(.016,.052,.018)));
+        if (I%6 == 0)
+            Ring->AddInstance(FTransform(Angle,Angle.Vector()*19.,FVector(.033,.032,.068)));
+    }
+
+    auto* Glow = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Engine/EngineDebugMaterials/LevelColorationUnlitMaterial.LevelColorationUnlitMaterial"));
+    HealBeam = NewObject<UStaticMeshComponent>(GetOwner());
+    Attach(HealBeam,LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cylinder.Cylinder")),
+        Glow,FLinearColor(.12f,2.4f,.94f));
+    auto* Sphere = LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    for (int32 I=0; I<4; ++I)
+    {
+        auto* Light = NewObject<UStaticMeshComponent>(GetOwner());
+        Attach(Light,Sphere,Glow,FLinearColor(1.8f,8.f,4.f));
+        HealLights.Add(Light);
+    }
+}
+
+void UOrcenVisuals::ShowHealing(const AOrcenFighter* Patient, float Time)
+{
+    // Real depth-tested geometry lets walls and other fighters occlude the spell.
+    HealBeam->SetVisibility(Patient != nullptr);
+    for (auto& Light : HealLights) Light->SetVisibility(Patient != nullptr);
+    if (!Patient) return;
+    const FVector Start = Body->GetSocketLocation(TEXT("hand_r"));
+    const FVector End = Patient->GetActorLocation()+FVector(0,0,32.);
+    const FVector Span = End-Start;
+    const FQuat Aim = FRotationMatrix::MakeFromZ(Span).ToQuat();
+    HealBeam->SetWorldTransform(FTransform(Aim,(Start+End)*.5,FVector(.019,.019,Span.Size()*.01)));
+    HealLights[0]->SetWorldTransform(FTransform(FQuat::Identity,Start,FVector(.15+.02*FMath::Sin(Time*5.f))));
+    for (int32 I=1; I<HealLights.Num(); ++I)
+    {
+        const float U = FMath::Frac(Time*.8f+(I-1)/3.f);
+        const double Size = .04 + .034*FMath::Sin(U*UE_PI);
+        HealLights[I]->SetWorldTransform(FTransform(Aim,Start+Span*U,FVector(Size,Size,2.*Size)));
+    }
+}
+
+bool UOrcenVisuals::LowPose(FVector& Chest, FVector& Head) const
+{
+    if (!Body || CrouchAlpha < .05f) return false;
+    Chest = Body->GetSocketLocation(TEXT("spine_05"));
+    // Manny's head joint is just above the neck. Offset to the skull centre.
+    Head = Body->GetSocketLocation(TEXT("head")) + FVector(0,0,6.);
+    return true;
+}
+
+void UOrcenVisuals::TickComponent(float Dt, ELevelTick TickType, FActorComponentTickFunction* TickFunction)
+{
+    Super::TickComponent(Dt, TickType, TickFunction);
+    if (!Body) return;
+    const AOrcenFighter& Fighter = *CastChecked<AOrcenFighter>(GetOwner());
+    if (Fighter.Kind != CurrentKind) Outfit(Fighter.Kind);
+    Animate(Fighter, Dt);
+}
+
+void UOrcenVisuals::Sample(UAnimSequence* Clip, float Time, float Weight)
+{
+    if (!Clip || Weight <= 0.f) return;
+    FMemMark Mark(FMemStack::Get());
+    FBoneContainer& Bones = Body->RequiredBones;
+    FCompactPose Pose;
+    Pose.SetBoneContainer(&Bones);
+    FBlendedCurve Curves;
+    Curves.InitFrom(Bones);
+    UE::Anim::FStackAttributeContainer Attributes;
+    FAnimationPoseData Data(Pose, Curves, Attributes);
+    Clip->GetAnimationPose(Data, FAnimExtractContext(static_cast<double>(Time), true));
+    for (const FCompactPoseBoneIndex Index : Pose.ForEachBoneIndex())
+    {
+        const int32 MeshIndex = Bones.MakeMeshPoseIndex(Index).GetInt();
+        if (MeshIndex <= 0 || !Body->BoneSpaceTransforms.IsValidIndex(MeshIndex)) continue;
+        FTransform& Bone = Body->BoneSpaceTransforms[MeshIndex];
+        Bone.BlendWith(Pose[Index], Weight);
+    }
+}
+
+namespace OrcenPose
+{
+// Manny faces +Y in mesh space. Targets use centimeters relative to the feet.
+struct FRig
+{
+    UPoseableMeshComponent& Mesh;
+    TArray<FTransform>& Local;
+    const FReferenceSkeleton& Ref;
+
+    explicit FRig(UPoseableMeshComponent& In)
+        : Mesh(In), Local(In.BoneSpaceTransforms), Ref(In.GetSkinnedAsset()->GetRefSkeleton()) {}
+
+    FTransform At(int32 Bone) const
+    {
+        FTransform Result = Local[Bone];
+        while ((Bone = Ref.GetParentIndex(Bone)) != INDEX_NONE) Result *= Local[Bone];
+        return Result;
+    }
+
+    void Bend(FName Bone, double Forward, double Twist)
+    {
+        const int32 Index = Mesh.GetBoneIndex(Bone);
+        const FQuat Parent = At(Ref.GetParentIndex(Index)).GetRotation();
+        const FQuat Turn = FRotator(0, Twist, Forward).Quaternion();
+        Local[Index].SetRotation((Parent.Inverse() * Turn * Parent * Local[Index].GetRotation()).GetNormalized());
+    }
+
+    void Arm(bool Right, FVector Target, double Weight, FVector Blade = FVector::ZeroVector)
+    {
+        if (Weight <= 0.) return;
+        const int32 Hand = Mesh.GetBoneIndex(Right ? TEXT("hand_r") : TEXT("hand_l"));
+        const int32 Elbow = Ref.GetParentIndex(Hand);
+        const int32 Shoulder = Ref.GetParentIndex(Elbow);
+        const FTransform Parent = At(Ref.GetParentIndex(Shoulder));
+        FTransform Upper = Local[Shoulder] * Parent, Lower = Local[Elbow] * Upper, End = Local[Hand] * Lower;
+        const FQuat HandRelative = Local[Hand].GetRotation();
+        const FVector Pole(Right ? -60 : 60, -20, 74);
+        AnimationCore::SolveTwoBoneIK(Upper, Lower, End, Pole, Target, false, 1., 1.);
+        End.SetRotation(Lower.GetRotation() * HandRelative);
+        if (!Blade.IsNearlyZero())
+        {
+            const FQuat Aim = FQuat::FindBetweenNormals(End.GetRotation().GetAxisZ(), Blade.GetSafeNormal());
+            End.SetRotation((Aim * End.GetRotation()).GetNormalized());
+        }
+        Local[Shoulder].BlendWith(Upper.GetRelativeTransform(Parent), Weight);
+        Local[Elbow].BlendWith(Lower.GetRelativeTransform(Upper), Weight);
+        Local[Hand].BlendWith(End.GetRelativeTransform(Lower), Weight);
+    }
+
+    void Foot(bool Right, FVector Target, double Weight)
+    {
+        if (Weight <= 0.) return;
+        const int32 FootIndex = Mesh.GetBoneIndex(Right ? TEXT("foot_r") : TEXT("foot_l"));
+        const int32 Knee = Ref.GetParentIndex(FootIndex);
+        const int32 Hip = Ref.GetParentIndex(Knee);
+        const FTransform Parent = At(Ref.GetParentIndex(Hip));
+        FTransform Upper = Local[Hip] * Parent, Lower = Local[Knee] * Upper, End = Local[FootIndex] * Lower;
+        const FQuat Sole = End.GetRotation();
+        AnimationCore::SolveTwoBoneIK(Upper, Lower, End, FVector(Right ? -34 : 34, 85, 11), Target, false, 1., 1.);
+        End.SetRotation(Sole);
+        Local[Hip].BlendWith(Upper.GetRelativeTransform(Parent), Weight);
+        Local[Knee].BlendWith(Lower.GetRelativeTransform(Upper), Weight);
+        Local[FootIndex].BlendWith(End.GetRelativeTransform(Lower), Weight);
+    }
+
+    void Pivot(FQuat Rotation, FVector Center, double Height)
+    {
+        const FVector Destination(Center.X, Center.Y, Height);
+        Local[0] = FTransform(Rotation, Destination - Rotation.RotateVector(Center));
+    }
+
+    void Grip()
+    {
+        static const FName Knuckles[] = {
+            TEXT("index_01_r"), TEXT("index_02_r"), TEXT("index_03_r"),
+            TEXT("middle_01_r"), TEXT("middle_02_r"), TEXT("middle_03_r"),
+            TEXT("ring_01_r"), TEXT("ring_02_r"), TEXT("ring_03_r"),
+            TEXT("pinky_01_r"), TEXT("pinky_02_r"), TEXT("pinky_03_r")
+        };
+        static constexpr double Curl[] = {-73., -82., -49.};
+        for (int32 I = 0; I < UE_ARRAY_COUNT(Knuckles); ++I)
+        {
+            FTransform& Phalanx = Local[Mesh.GetBoneIndex(Knuckles[I])];
+            FRotator Angles = Phalanx.Rotator();
+            Angles.Yaw = Curl[I%3];
+            Phalanx.SetRotation(Angles.Quaternion());
+        }
+    }
+};
+
+static double Ease(double T) { return FMath::SmoothStep(0., 1., T); }
+
+static void ClimbPose(FRig& Rig, const AOrcenFighter& Fighter, double T)
+{
+    const FVector Lip = Rig.Mesh.GetComponentTransform().InverseTransformPosition(Fighter.ClimbEdge());
+    const double Load = Ease(T/.19) * Ease((.9-T)/.24);
+    const double Tuck = Ease((T-.22)/.35) * Ease((.87-T)/.23);
+    // Let the hips trail the collision capsule as it clears the corner.
+    // All effector targets remain in mesh component space, independent of
+    // this root offset. The hands can bear weight on the stationary lip.
+    Rig.Local[0].SetTranslation(FVector(0, Tuck*8., -25.*Tuck));
+    Rig.Bend(TEXT("spine_02"), 15.*Load + 12.*Tuck, -8.*Tuck);
+    Rig.Bend(TEXT("neck_01"), -11.*Load, 5.*Tuck);
+    Rig.Arm(false, Lip + FVector(22., 4., 5.), Ease(T/.16) * Ease((.79-T)/.14));
+    const double Right = Ease((T-.03)/.17) * Ease((.71-T)/.16);
+    const FVector Ready(-28., 17., Rig.At(Rig.Mesh.GetBoneIndex(TEXT("upperarm_r"))).GetLocation().Z - 39.);
+    Rig.Arm(true, FMath::Lerp(Ready, Lip + FVector(-22, 2, 8), Right),
+        FMath::Lerp(Fighter.Kind == 4 ? 0. : .75, 1., Right), FMath::Lerp(FVector(-.18,1,-.2), FVector(-1.,.2,.2), Right));
+
+    // The right knee leads, then the left leg swings in underneath the hips.
+    const double Plant = Ease((T-.515)/.235);
+    const double Lead = Ease((T-.18)/.23) * Ease((.95-T)/.22);
+    const double Trail = Ease((T-.23)/.18) * Ease((.93-T)/.14);
+    // Wait for the hips to rise before bringing the ankle over the lip.
+    // This keeps the knee forward through the deepest part of the pull.
+    const double Ankle = 10. + 5.*FMath::Sin(Plant*UE_DOUBLE_PI) - 24.*(1.-Plant)*Tuck;
+    Rig.Foot(true, FVector(-17., FMath::Lerp(-3., 38., Plant), Ankle), Lead);
+    Rig.Foot(false, FVector(14., -24.*Tuck, 10. - 50.*Tuck), Trail);
+}
+
+static void LadderPose(FRig& Rig, const AOrcenFighter& Fighter, double U, double Rest, double RestingRung)
+{
+    using namespace OrcenGallery;
+    // U is the ascent phase. On descent we reverse the same contacts.
+    const double Phase = FMath::Clamp((U-.1)/.74, 0., 1.) * DeckZ / RungSpacing;
+    const double Hold = Ease(U/.105) * Ease((.855-U)/.145);
+    const double Sway = FMath::Sin(Phase*UE_DOUBLE_PI) * Hold * (1.-Rest);
+    // Brace with the left hand and both feet. Twist the torso before
+    // solving rung contacts so the supporting wrist stays on its bar.
+    const double Swing = Fighter.LadderAttackProgress();
+    const double Impact = Fighter.LadderImpactFraction();
+    const double Draw = Ease(Swing / (Impact*.55));
+    const double Cut = Ease((Swing-Impact*.55)/(Impact*.45));
+    const double Weight = Draw * (1.-Ease((Swing-Impact)/(1.-Impact)));
+    const double Strike = Weight*Cut;
+    const bool Up = Fighter.LadderAttackDirection()>0;
+    Rig.Local[0].SetTranslation(FVector(4.*Sway, -7.*Hold, -9.*Hold));
+    Rig.Bend(TEXT("spine_02"), 11.*Hold + (Up ? -18. : 23.)*Strike, 8.*Sway + 26.*Weight - 40.*Strike);
+    Rig.Bend(TEXT("neck_01"), -20.*Hold + (Up ? -9. : 34.)*Weight, -5.*Sway);
+    // A planted hand or foot stays on its world-space rung through the
+    // other side's step. Each moving limb arcs out around the next rung.
+    const FTransform Mesh = Rig.Mesh.GetComponentTransform();
+    for (bool Right : {false,true})
+    {
+        const double Side = Right ? 1. : -1.;
+        for (bool Hand : {false,true})
+        {
+            const double Offset = (Right==Hand ? 0. : 1.) + (Hand ? .18 : .42);
+            const double From = FMath::FloorToDouble((Phase+Offset)*.5)*2. - FMath::FloorToDouble(Offset);
+            const double Reach = Ease((Phase-From+(Hand ? .18 : .42)-.88)/1.12);
+            const double Step = From+2.*Reach+(Hand ? 5. : 0.);
+            const double Lift = FMath::Sin(Reach*UE_DOUBLE_PI);
+            const FVector Contact(LadderFace+(Hand ? 6. : 20.)+Lift*14.,
+                LadderY-Side*(Hand ? 28. : 16.), FMath::Clamp(Step*RungSpacing,0.,DeckZ)+(Hand ? 4. : 14.));
+            // While paused, set both wrists against a reachable bar and
+            // plant the toes instead of freezing the mid-step lift arc.
+            const double Bar = FMath::Min(DeckZ, FMath::RoundToDouble(RestingRung+(Hand ? 5. : .3))*RungSpacing);
+            const FVector Planted(LadderFace+(Hand ? 8. : 19.),Contact.Y,Bar+(Hand ? -2. : 14.));
+            const FVector Target = Mesh.InverseTransformPosition(FMath::Lerp(Contact,Planted,Rest));
+            if (Hand)
+            {
+                Rig.Arm(Right, Target, Hold, Right ? FVector(-1.,-.1,.3) : FVector::ZeroVector);
+                if (Rest>0.)
+                {
+                    const int32 Wrist = Rig.Mesh.GetBoneIndex(Right ? TEXT("hand_r") : TEXT("hand_l"));
+                    const FQuat Parent = Rig.At(Rig.Ref.GetParentIndex(Wrist)).GetRotation();
+                    const FQuat Palm = FRotationMatrix::MakeFromXY(FVector(0,-.8,-.6)*Side,FVector(0,.6,-.8)*Side).ToQuat();
+                    FTransform& HandPose = Rig.Local[Wrist];
+                    HandPose.SetRotation(FQuat::Slerp(HandPose.GetRotation(),Parent.Inverse()*Palm,Rest*Hold));
+                }
+            }
+            else Rig.Foot(Right, Target, Hold);
+        }
+    }
+    // Transition from the last two rungs onto the deck with a hand brace.
+    if (U>.675)
+    {
+        const double T = U<.84 ? .61*Ease((U-.675)/.165) : .61+.39*(U-.84)/.16;
+        ClimbPose(Rig,Fighter,T);
+    }
+    if (Fighter.IsLadderAttacking())
+    {
+        const FVector Drawn(-51.,-9.,Up ? 114. : 165.);
+        const FVector Extended(-20.,25.,Up ? 208. : 63.);
+        const FVector Edge = FMath::Lerp(FVector(-1.,.2,0.),FVector(.15,.3,Up ? 1. : -1.),Cut);
+        Rig.Arm(true,FMath::Lerp(Drawn,Extended,Cut),Weight,Edge);
+    }
+}
+
+// Explicit key poses keep gameplay hit windows authoritative even when timings change.
+static void ActionPose(FRig& Rig, const AOrcenFighter& Fighter, EOrcenAction Previous, double Crouch)
+{
+    using E = EOrcenAction;
+    const E Action = Fighter.Action;
+    const double T = Fighter.ActionProgress();
+    const bool Recover = Action == E::Recovery;
+    const E Motion = Recover ? Previous : Action;
+    const double Return = Recover ? 1. - Ease(T) : 1.;
+    if (Motion == E::Roll)
+    {
+        const double Tuck = Ease(T*5.) * Ease((1.-T)*5.);
+        Rig.Bend(TEXT("spine_02"), 29.*Tuck, 10.*Tuck);
+        Rig.Bend(TEXT("neck_01"), 21.*Tuck, 0.);
+        Rig.Arm(true, FVector(-27, 33, 59), Tuck, FVector(-1, 0, 0));
+        Rig.Arm(false, FVector(14, 33, 66), Tuck);
+        const FVector Dir = Fighter.GetActorQuat().UnrotateVector(Fighter.RollDirection).GetSafeNormal2D();
+        const FVector Axis = Dir.IsNearlyZero() ? FVector(-1, 0, 0) : FVector(-Dir.X, -Dir.Y, 0);
+        const FQuat Spin(Axis, 2.*UE_DOUBLE_PI*Ease(T));
+        Rig.Pivot(Spin, FVector(0, -7, 48), 48.);
+        return;
+    }
+
+    double Lean = 0., Twist = 0., Weight = 0.;
+    FVector Hand(-31, 17, 104), Edge(-.26, 1., -.25), Support(20, 34, 128);
+    if (Motion == E::Parry)
+    {
+        Weight = Return * (Recover ? 1. : Ease(T*3.5));
+        Hand = FVector(-15, 44, 145);
+        Edge = FVector(.9, .08, .8);
+        Support = FVector(8, 32, 135);
+        Twist = -20.;
+    }
+    else if (Motion == E::Stealth)
+    {
+        // Rise out of the approach, catch the shoulder, drive the blade in, then draw back.
+        constexpr double Impact = AOrcenFighter::TakedownImpactFraction;
+        const double Drive = Ease((T - (Impact-.15))/.15);
+        const double DrawBack = Ease((T - (Impact+.08))/.18);
+        const double Reach = Drive * (1. - DrawBack);
+        Weight = Ease((T-.12)/.27) * Ease((1.-T)/.19);
+        Hand = FMath::Lerp(FVector(-37, 5, 104), FVector(-12, 43, 111), Reach);
+        Edge = FMath::Lerp(FVector(-.6, .85, .36), FVector(.15, 1., .14), Reach);
+        Support = FMath::Lerp(FVector(16, 65, 147), FVector(32, 18, 121), DrawBack);
+        Lean = 12. + 11.*Reach;
+        Twist = FMath::Lerp(18., -18., Reach);
+    }
+    else if (Motion == E::Held)
+    {
+        Weight = Ease((T-.27)/.18);
+        Hand = FVector(-38, 25, 121);
+        Edge = FVector(-.3, 1., -.5);
+        Support = FVector(17, 17, 148);
+        Lean = -12.;
+        Twist = 9.;
+    }
+    else if (Motion == E::Counter)
+    {
+        Weight = Return * (Recover ? 1. : Ease(T*6.));
+        const double Reach = Ease(T * 2.7);
+        Hand = FMath::Lerp(FVector(-35, 0, 134), FVector(-8, 69, 127), Recover ? 1. : Reach);
+        Edge = FVector(.06, 1., 0.);
+        Support = FVector(41, 7, 115);
+        Lean = 21.;
+        Twist = -23.;
+    }
+    else if (Motion == E::Stagger)
+    {
+        Weight = Ease(T*6.) * Ease((1.-T)*2.);
+        Lean = -27.;
+        Twist = 14.;
+        Hand = FVector(-55, -12, 111);
+        Support = FVector(40, 5, 107);
+    }
+    else if (Motion == E::Windup || Motion == E::Strike)
+    {
+        const bool Casting = Fighter.Kind == 4;
+        const bool Overhead = Fighter.Kind == 3;
+        const bool Reverse = Fighter.bFollowup;
+        const bool Start = Motion == E::Windup;
+        // Contact is the first frame of Strike. The caster follows the orb's release.
+        const double Swing = Casting ? (Start ? FMath::Clamp((T-.75)*4., 0., 1.) : 1.)
+                           : Start ? .5 * Ease((T-.70)/.30) : Recover ? 1. : .5 + .5 * Ease(T);
+        Weight = Start && !Reverse ? Ease(T*(Casting ? 4. : 1.7)) : Return;
+        const FVector Draw = Casting ? FVector(-30, 35, 180) : Overhead ? FVector(-15, 1, 195)
+                             : Reverse ? FVector(19, 31, 130) : FVector(-60, -16, 151);
+        const FVector Cut = Casting ? FVector(-8, 65, 146) : Overhead ? FVector(-12, 57, 90)
+                            : Reverse ? FVector(-56, 27, 121) : FVector(23, 36, 112);
+        Hand = FMath::Lerp(Draw, Cut, Swing);
+        Hand.Y += (Casting ? 0. : 57.) * FMath::Sin(Swing*UE_DOUBLE_PI);
+        Edge = FMath::Lerp(Overhead ? FVector(0,-.4,1) : FVector(Reverse ? 1 : -1,.3,.48),
+                           FVector(Overhead ? 0 : Reverse ? -1 : 1,1,-.43), Swing);
+        Support = FMath::Lerp(FVector(5, 41, 142), FVector(45, -10, 104), Swing);
+        Twist = (Reverse ? -1. : 1.) * FMath::Lerp(32., -37., Swing);
+        Lean = FMath::Lerp(-6., Overhead ? 30. : 13., Swing);
+    }
+
+    Rig.Bend(TEXT("spine_02"), Lean*Weight, Twist*Weight);
+    Rig.Bend(TEXT("neck_01"), -.4*Lean*Weight, -.65*Twist*Weight);
+    Rig.Arm(false, Support, Weight);
+    const FVector Rest(-29, 18, Rig.At(Rig.Mesh.GetBoneIndex(TEXT("upperarm_r"))).GetLocation().Z-39.);
+    const FVector LowBlade(-.18, 1., Crouch*.55-.2);
+    const double Ready = Fighter.Kind == 4 ? 0. : .75;
+    Rig.Arm(true, FMath::Lerp(Rest, Hand, Weight), FMath::Lerp(Ready, 1., Weight), FMath::Lerp(LowBlade, Edge, Weight));
+}
+}
+
+void UOrcenVisuals::Animate(const AOrcenFighter& Fighter, float Dt)
+{
+    if (!Body->RequiredBones.IsValid() || !Idle || !Death || !SneakIdle) return;
+    using E = EOrcenAction;
+    const E Action = Fighter.Action;
+    if (static_cast<E>(PreviousAction) == E::Held && Action != E::Held)
+    {
+        HeldPose = Body->BoneSpaceTransforms;
+        ReleaseTime = 0.f;
+    }
+    if (Action != E::Recovery) PreviousAction = static_cast<uint8>(Action);
+    const FVector Location = Fighter.GetActorLocation();
+    // Both takedowns and advancing blows move the capsule directly. Keep the
+    // legs stepping underneath the attack pose, including the last lunge.
+    const bool bMeleeStep = Fighter.Kind >= 1 && Fighter.Kind <= 3 &&
+        (Action == E::Windup || Action == E::Strike);
+    const FVector Travel = (Action == E::Stealth || bMeleeStep || Fighter.IsApproaching()) && Dt > SMALL_NUMBER
+        ? (Location - PreviousLocation) / Dt : Fighter.GetVelocity();
+    PreviousLocation = Location;
+    const FVector Velocity = Fighter.GetActorQuat().UnrotateVector(Travel);
+    const float Speed = Velocity.Size2D();
+    Distance += Speed * Dt;
+    const int32 Direction = FMath::Abs(Velocity.X) >= FMath::Abs(Velocity.Y) ?
+        (Velocity.X >= 0 ? 0 : 1) : (Velocity.Y < 0 ? 2 : 3);
+    const float Time = Fighter.GetWorld()->GetTimeSeconds();
+    WalkAlpha = FMath::FInterpTo(WalkAlpha, FMath::Clamp(Speed/85.f, 0.f, 1.f), Dt, 18.f);
+    SprintAlpha = FMath::FInterpTo(SprintAlpha, Fighter.bSprinting ? 1.f : 0.f, Dt, 10.f);
+    float Crouch = Fighter.bCrouchedStance && (Action == E::Idle || Fighter.IsApproaching()) ? 1.f : 0.f;
+    if (Action == E::Stealth)
+    {
+        const float T = Fighter.ActionProgress();
+        Crouch = 1.f - FMath::SmoothStep(.13f, .36f, T);
+        if (Fighter.bCrouchedStance) Crouch += FMath::SmoothStep(.78f, 1.f, T);
+    }
+    const bool bLadder = Fighter.IsOnLadder();
+    if (bLadder && Fighter.LadderInput()==0.f)
+    {
+        RestingRung = (Location.Z-98.15)/OrcenGallery::RungSpacing;
+        LadderRest = FMath::Min(1.f,LadderRest+Dt/.14f);
+    }
+    else LadderRest = bLadder ? FMath::Max(0.f,LadderRest-Dt/.12f) : 0.f;
+    const float U = bLadder ? Fighter.LadderProgress() : Fighter.ActionProgress();
+    if (bLadder && Fighter.bCrouchedStance)
+        Crouch = FMath::Max(1.f-FMath::SmoothStep(0.f,.10f,U),FMath::SmoothStep(.78f,.955f,U));
+    CrouchAlpha = FMath::FInterpTo(CrouchAlpha, Crouch, Dt, 16.f);
+    const bool bArmed = Fighter.Kind < 4 && (!bLadder || Fighter.IsLadderAttacking());
+    if (Action != E::Dead) Knife->SetVisibility(bArmed);
+    if (Action == E::Climb)
+    {
+        const float T = bLadder ? FMath::Clamp((U-.68f)/.32f, 0.f, 1.f) : U;
+        const float Brace = FMath::SmoothStep(0.f, .28f, T)*FMath::SmoothStep(0.f, .25f, 1.f-T);
+        const double Reach = Fighter.ClimbEdge().Z - Location.Z + 96.;
+        const float Squat = FMath::Lerp(.88f, .3f, FMath::SmoothStep(65.f, 118.f, float(Reach)));
+        CrouchAlpha = FMath::Max(CrouchAlpha, Brace*Squat);
+    }
+    if (Action == E::Roll)
+    {
+        const float T = Fighter.ActionProgress();
+        CrouchAlpha = FMath::SmoothStep(0.f, .17f, T) * FMath::SmoothStep(0.f, .17f, 1.f-T);
+    }
+    // Samples are distance-driven. Ignore the root track, since the capsule owns movement.
+    Body->BoneSpaceTransforms[0] = FTransform::Identity;
+    Sample(Idle, FMath::Fmod(Time, Idle->GetPlayLength()), 1.f);
+    const auto Step = [this, Direction](const auto& Clips, float NominalSpeed, float Alpha)
+    {
+        if (UAnimSequence* Clip = Clips[Direction])
+            Sample(Clip, FMath::Fmod(Distance / NominalSpeed, Clip->GetPlayLength()), Alpha);
+    };
+    Step(Walk, 300.f, WalkAlpha);
+    Step(Jog, 600.f, WalkAlpha * FMath::Clamp((Speed-240.f)/165.f, 0.f, 1.f));
+    Sample(SneakIdle, FMath::Fmod(Time, SneakIdle->GetPlayLength()), CrouchAlpha);
+    Step(SneakWalk, 300.f, WalkAlpha*CrouchAlpha);
+    if (Fighter.IsAirborne() && Action != E::Dead)
+    {
+        FallTime += Dt;
+        LandingTime = 1.f;
+        if (FallLoop) Sample(FallLoop, FMath::Fmod(FallTime, FallLoop->GetPlayLength()),
+            FMath::SmoothStep(.06f, .18f, FallTime));
+    }
+    else
+    {
+        if (FallTime > .12f) LandingTime = 0.f;
+        FallTime = 0.f;
+        LandingTime += Dt;
+        if (Action == E::Idle && LandingTime < .24f)
+            Sample(Land, 1.5f*LandingTime, 1.f - FMath::SmoothStep(.035f,.24f,LandingTime));
+    }
+    OrcenPose::FRig Rig(*Body);
+    if (bArmed) Rig.Grip();
+    if (Action == E::Dead)
+    {
+        DeathTime = FMath::Min(DeathTime + Dt, 1.f);
+        Sample(Death, .18f * DeathTime, FMath::Min(DeathTime*12.f, 1.f));
+        const double Fall = OrcenPose::Ease((DeathTime-.08)/.63);
+        const FVector Hip = Rig.At(Body->GetBoneIndex(TEXT("pelvis"))).GetLocation();
+        Rig.Pivot(FQuat(FVector::YAxisVector, Fall*UE_DOUBLE_HALF_PI), Hip, FMath::Lerp(Hip.Z, 18., Fall));
+        Knife->SetVisibility(CurrentKind < 4 && Fall < .45);
+    }
+    else if (Action == E::Climb)
+    {
+        if (bLadder) OrcenPose::LadderPose(Rig, Fighter, U, OrcenPose::Ease(LadderRest), RestingRung);
+        else
+        {
+            const bool bVault = Fighter.Traversal() == EOrcenTraversal::Vault;
+            OrcenPose::ClimbPose(Rig, Fighter, U);
+            if (bVault)
+            {
+                // Push off and open the arms for balance before the fall.
+                const double Push = OrcenPose::Ease((U-.67)/.30);
+                Rig.Bend(TEXT("spine_02"), 14.*Push, -9.*Push);
+                Rig.Arm(false, FVector(69.,23.,124.), Push);
+                Rig.Arm(true, FVector(-62.,-12.,120.), Push, FVector(-1.,0.,.24));
+                Rig.Foot(false, FVector(16.,-25.,35.), Push);
+                Rig.Foot(true, FVector(-17.,30.,26.), Push);
+            }
+        }
+    }
+    else
+    {
+        DeathTime = 0.f;
+        if (SprintAlpha > .01f)
+        {
+            Rig.Bend(TEXT("spine_02"), (10. - 6.*CrouchAlpha)*SprintAlpha, 0.);
+            Rig.Bend(TEXT("neck_01"), -5.*SprintAlpha, 0.);
+        }
+        OrcenPose::ActionPose(Rig, Fighter, static_cast<E>(PreviousAction), CrouchAlpha);
+    }
+    const AOrcenFighter* Patient = Fighter.IsPriest() && Action == E::Idle ? Fighter.HealingTarget() : nullptr;
+    if (Patient && !Patient->IsAlive()) Patient = nullptr;
+    if (Fighter.IsPriest())
+    {
+        HealAlpha = FMath::FInterpTo(HealAlpha,Patient ? 1.f : 0.f,Dt,12.f);
+        if (Action == E::Idle && HealAlpha > .01f)
+        {
+            // Keep the legs free to follow a protector. Cast from the right
+            // palm, bringing the other hand to the chest in blessing.
+            const double Pulse = FMath::Sin(Time*5.f);
+            Rig.Bend(TEXT("spine_02"),-6.*HealAlpha,12.*HealAlpha);
+            Rig.Arm(false,FVector(8,32,137),HealAlpha);
+            Rig.Arm(true,FVector(-23,56+3*Pulse,148+4*Pulse),HealAlpha);
+        }
+    }
+    if (HeldPose.Num())
+    {
+        ReleaseTime += Dt;
+        const float Blend = 1.f - FMath::SmoothStep(0.f, .16f, ReleaseTime);
+        for (int32 I = 0; I < HeldPose.Num(); ++I) Body->BoneSpaceTransforms[I].BlendWith(HeldPose[I], Blend);
+        if (Blend <= 0.f) HeldPose.Reset();
+    }
+    Body->RefreshBoneTransforms();
+    if (Fighter.IsPriest() && Halo)
+    {
+        Halo->SetVisibility(Fighter.IsAlive());
+        Halo->SetWorldLocation(Body->GetSocketLocation(TEXT("head")) + FVector(0,0,26.+HealAlpha*3.));
+        ShowHealing(Patient,Time);
+    }
+}

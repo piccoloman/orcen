@@ -1,0 +1,15 @@
+/Binaries/
+/DerivedDataCache/
+/Intermediate/
+/Saved/
+/.vscode/
+/.idea/
+/.vs/
+*.sln
+*.opensdf
+*.sdf
+*.suo
+*.VC.db
+*.blend[0-9]*
+__pycache__/
+*.pyc

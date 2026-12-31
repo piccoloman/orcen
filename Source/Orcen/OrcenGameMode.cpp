@@ -1,0 +1,282 @@
+#include "OrcenGameMode.h"
+#include "OrcenArena.h"
+#include "OrcenRecorder.h"
+#include "OrcenFighter.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Components/InputComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerStart.h"
+#include "InputKeyEventArgs.h"
+#include "TimerManager.h"
+#include "Kismet/GameplayStatics.h"
+
+AOrcenGameMode::AOrcenGameMode()
+{
+    DefaultPawnClass = AOrcenFighter::StaticClass();
+    HUDClass = AOrcenHUD::StaticClass();
+    PlayerControllerClass = AOrcenController::StaticClass();
+}
+
+void AOrcenGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
+{
+    Super::InitGame(MapName, Options, ErrorMessage);
+    BuildOrcenCourtyard(*GetWorld());
+    WestGate = GetWorld()->SpawnActor<APlayerStart>(FVector(-1800,0,103), FRotator::ZeroRotator);
+}
+
+AActor* AOrcenGameMode::ChoosePlayerStart_Implementation(AController* Player)
+{
+    // The engine Entry level also contains a valid start in the middle of the courtyard.
+    return WestGate;
+}
+
+const TCHAR* AOrcenGameMode::KindName(int32 Kind)
+{
+    static const TCHAR* Types[] = {TEXT("PLAYER"),TEXT("SENTRY"),TEXT("ACOLYTE"),TEXT("HEAVY"),TEXT("CASTER"),TEXT("PRIEST")};
+    return Types[Kind];
+}
+
+void AOrcenGameMode::RegisterEnemy(AOrcenFighter& Enemy)
+{
+    // Keep names stable when a guard dies. Scripted fixtures may restore
+    // an existing slot, but two living actors must never share an ID.
+    int32& Id = Enemy.GuardId;
+    if (auto* Previous = Registered.Find(Id))
+    {
+        if (!Previous->IsValid() || Previous->Get()==&Enemy)
+        {
+            *Previous = &Enemy;
+            return;
+        }
+        Id = 0;
+    }
+    if (Id <= 0)
+    {
+        while (Registered.Contains(NextGuardId)) ++NextGuardId;
+        Id = NextGuardId++;
+    }
+    Registered.Add(Id,&Enemy);
+    FString Label = KindName(Enemy.Kind);
+    const int32 Order = ++KindCounts.FindOrAdd(Enemy.Kind);
+    static const TCHAR* Suffix[] = {TEXT(""),TEXT(""),TEXT(" II"),TEXT(" III"),TEXT(" IV"),TEXT(" V"),
+        TEXT(" VI"),TEXT(" VII"),TEXT(" VIII"),TEXT(" IX"),TEXT(" X")};
+    Label += Order < UE_ARRAY_COUNT(Suffix) ? FString(Suffix[Order]) : FString::Printf(TEXT(" %d"),Order);
+    Names.Add(Id,MoveTemp(Label));
+}
+
+void AOrcenGameMode::BeginPlay()
+{
+    Super::BeginPlay();
+    // The west pier hides the first kill. The upper sentry crosses the
+    // ladder at ~9s and the heavy's return patrol can see the fallen caster.
+    static const FOrcenGuardSpawn Abbey[] =
+    {
+        {1, {-950,0,100}, 0},
+        {2, {250,-1000,100}, 180, {-890,100,0}},
+        {3, {450,1050,100}, 180, {-520,0,0}},
+        {4, {1400,0,100}, 180},
+        {2, {-1780,-1495,OrcenGallery::DeckZ+100}, 0, {1340,0,0}},
+        {1, {-2155,710,OrcenGallery::DeckZ+100}, -90, {0,-1910,0}},
+        {5, {390,-645,100}, 180}
+    };
+    const bool bFixture = FParse::Param(FCommandLine::Get(),TEXT("OrcenDemoRoster"));
+    auto Spawn = [this](const FOrcenGuardSpawn& Guard)
+    {
+        ++ExpectedGuards;
+        if (Guard.Kind<1 || Guard.Kind>UE_ARRAY_COUNT(OrcenTuning().Enemies) ||
+            Guard.Start.ContainsNaN() || Guard.PatrolOffset.ContainsNaN() || !FMath::IsFinite(Guard.Yaw))
+        {
+            UE_LOG(LogTemp,Error,TEXT("Orcen invalid roster entry %d (kind %d)"),ExpectedGuards,Guard.Kind);
+            return;
+        }
+        auto* Enemy = GetWorld()->SpawnActor<AOrcenFighter>(Guard.Start,FRotator(0,Guard.Yaw,0));
+        if (Enemy) Enemy->InitializeEnemy(Guard.Kind,Guard.PatrolOffset);
+        else UE_LOG(LogTemp,Error,TEXT("Orcen could not spawn guard %d at %s"),ExpectedGuards,*Guard.Start.ToString());
+    };
+    if (bFixture || !bReplaceRoster) for (const auto& Guard : Abbey) Spawn(Guard);
+    if (!bFixture) for (const auto& Guard : Roster) Spawn(Guard);
+    OrcenRecorder::Encounter(GetWorld());
+    UE_LOG(LogTemp, Display, TEXT("Orcen | Abbey courtyard encounter started"));
+#if !UE_BUILD_SHIPPING
+    if (FParse::Param(FCommandLine::Get(),TEXT("OrcenOverview")))
+    {
+        // A long lens keeps the outer walls from obscuring the side aisles.
+        // The west gate is at screen left, the chapel doors at screen right.
+        GetWorldTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this,[this]()
+        {
+            auto* PC = GetWorld()->GetFirstPlayerController();
+            if (!PC) return;
+            auto* Lens = GetWorld()->SpawnActor<ACameraActor>(FVector(0,0,11850), FRotator(-90,-90,0));
+            if (!Lens) return;
+            Lens->GetCameraComponent()->SetFieldOfView(40.f);
+            Lens->GetCameraComponent()->SetAspectRatio(16.f/9.f);
+            Lens->GetCameraComponent()->SetConstraintAspectRatio(true);
+            PC->SetViewTarget(Lens);
+            if (auto* UI = PC->GetHUD()) UI->bShowHUD = false;
+        }));
+    }
+    const bool bStealthTest = FParse::Param(FCommandLine::Get(),TEXT("OrcenStealthTest"));
+    if (FParse::Param(FCommandLine::Get(),TEXT("OrcenMenuTest")))
+    {
+        extern void RunOrcenMenuTest(AOrcenGameMode*);
+        FTimerHandle TestTimer;
+        GetWorldTimerManager().SetTimer(TestTimer, FTimerDelegate::CreateWeakLambda(this, [this]()
+        {
+            RunOrcenMenuTest(this);
+        }), .18f, false);
+    }
+    else if (bStealthTest || FParse::Param(FCommandLine::Get(),TEXT("OrcenVideoTest")))
+    {
+        // Drive the real viewport recorder through the controller, without a synthetic video source.
+        auto Press = [this](FKey Key)
+        {
+            auto* PC = GetWorld()->GetFirstPlayerController();
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,IE_Pressed,1.f));
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,IE_Released,0.f));
+        };
+        FTimerHandle Start, Walk, Stop, Save;
+        GetWorldTimerManager().SetTimer(Start, FTimerDelegate::CreateWeakLambda(this,[this,Press,bStealthTest]()
+        {
+            Press(EKeys::F2);
+            for (int32 I = 0; I < 5; ++I) Press(EKeys::Gamepad_DPad_Down);
+            Press(EKeys::Gamepad_FaceButton_Bottom);
+            Press(EKeys::Gamepad_FaceButton_Right);
+            Press(EKeys::Gamepad_FaceButton_Left);
+            if (bStealthTest) GetWorld()->GetFirstPlayerController()->InputKey(
+                FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_FaceButton_Right,IE_Pressed,1.f));
+        }), .1f, false);
+        GetWorldTimerManager().SetTimer(Walk, FTimerDelegate::CreateWeakLambda(this,[this]()
+        {
+            GetWorld()->GetFirstPlayerController()->InputKey(
+                FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_LeftY,IE_Axis,1.f,1));
+        }), 1.f/30.f, true, .21f);
+        auto ReleaseAxes = [this]()
+        {
+            auto* PC = GetWorld()->GetFirstPlayerController();
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_LeftY,IE_Axis,0.f,1));
+        };
+        GetWorldTimerManager().SetTimer(Stop, FTimerDelegate::CreateWeakLambda(this,[this,Press,Walk,bStealthTest,ReleaseAxes]() mutable
+        {
+            GetWorldTimerManager().ClearTimer(Walk);
+            ReleaseAxes();
+            if (bStealthTest)
+            {
+                GetWorld()->GetFirstPlayerController()->InputKey(
+                    FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_FaceButton_Right,IE_Released,0.f));
+                // Mirror a centered controller after the final movement sample. Unreal accumulates
+                // simulated axes that arrive together on the last frame of movement.
+                for (float Delay : {1.f/30.f, 2.f/30.f})
+                {
+                    FTimerHandle Center;
+                    GetWorldTimerManager().SetTimer(Center, FTimerDelegate::CreateWeakLambda(this,ReleaseAxes),Delay,false);
+                }
+                Press(EKeys::Gamepad_RightShoulder);
+            }
+        }), bStealthTest ? 2.5f : 1.4f, false);
+        GetWorldTimerManager().SetTimer(Save, FTimerDelegate::CreateWeakLambda(this,[Press]()
+        {
+            Press(EKeys::F8);
+        }), bStealthTest ? 4.3f : 1.4f, false);
+    }
+#endif
+}
+
+void AOrcenController::SetupInputComponent()
+{
+    Super::SetupInputComponent();
+    InputComponent->BindKey(EKeys::Gamepad_LeftShoulder, IE_Pressed, this, &AOrcenController::DispatchParry);
+    InputComponent->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &AOrcenController::DispatchParry);
+}
+
+void AOrcenController::DispatchParry(FKey Key)
+{
+    // The movement axes are now current, including a stick deflection on
+    // the same frame as the press. A key already released gets a tap.
+    if (!PendingParries.Remove(Key)) return;
+    if (auto* Hero = GetPawn<AOrcenFighter>())
+        Hero->BeginParry(HeldButtons.Contains(Key) ? Key : FKey());
+}
+
+void AOrcenController::FlushPressedKeys()
+{
+    // The viewport can lose focus before the matching releases arrive.
+    HeldButtons.Reset();
+    MenuPresses.Reset();
+    PendingParries.Reset();
+    if (auto* Hero = GetPawn<AOrcenFighter>())
+    {
+        Hero->CancelRollSprint();
+        Hero->CancelParryHold();
+    }
+    Super::FlushPressedKeys();
+}
+
+bool AOrcenController::InputKey(const FInputKeyEventArgs& Params)
+{
+    // Unused stick clicks should not change gameplay hints or enter the recorder.
+    if (Params.Key == EKeys::Gamepad_LeftThumbstick || Params.Key == EKeys::Gamepad_RightThumbstick)
+        return true;
+    const bool ParryKey = Params.Key == EKeys::Gamepad_LeftShoulder || Params.Key == EKeys::RightMouseButton;
+    const bool Press = Params.Event == IE_Pressed || (ParryKey && Params.Event == IE_DoubleClick);
+    // Some input sources resend Pressed every frame. A held toggle, menu
+    // confirmation or climb must never turn into another action or a retry.
+    if (Params.Key == EKeys::Gamepad_RightShoulder || Params.Key == EKeys::LeftMouseButton ||
+        ParryKey ||
+        Params.Key == EKeys::Gamepad_FaceButton_Right || Params.Key == EKeys::Gamepad_Special_Right ||
+        Params.Key == EKeys::Gamepad_FaceButton_Left || Params.Key == EKeys::Gamepad_FaceButton_Top ||
+        Params.Key == EKeys::Gamepad_FaceButton_Bottom)
+    {
+        if (Params.Event == IE_Repeat || (Press && HeldButtons.Contains(Params.Key))) return true;
+        if (Press) HeldButtons.Add(Params.Key);
+        if (Params.Event == IE_Released) HeldButtons.Remove(Params.Key);
+    }
+    // A key-up for a menu button can arrive after it has already closed the menu.
+    if (Params.Event == IE_Released && MenuPresses.Remove(Params.Key)) return true;
+    if (Press) MenuPresses.Remove(Params.Key);
+    if (AOrcenHUD* UI = GetHUD<AOrcenHUD>())
+    {
+        if ((Press || Params.Event == IE_Repeat) && UI->HandleMenuKey(Params.Key, !Press))
+        {
+            if (Press) MenuPresses.Add(Params.Key);
+            // Keep the physical button latch across tuning. A held button
+            // must not resolve a pending tap or re-arm a parry on resume.
+            if (UI->IsMenuOpen())
+            {
+                PendingParries.Reset();
+                if (auto* Hero = GetPawn<AOrcenFighter>())
+                {
+                    Hero->CancelRollSprint();
+                    Hero->CancelParryHold();
+                }
+            }
+            return true;
+        }
+        if (UI->IsMenuOpen()) return true;
+    }
+    // Unbound buttons leave the current gameplay prompts alone.
+    if (Press && Params.Key != EKeys::Q && Params.Key != EKeys::MiddleMouseButton &&
+        Params.Key != EKeys::E && Params.Key != EKeys::Gamepad_FaceButton_Top &&
+        Params.Key != EKeys::Gamepad_LeftTrigger && Params.Key != EKeys::Gamepad_RightTrigger)
+        bGamepadHints = Params.Key.IsGamepadKey();
+    OrcenRecorder::Input(Params.Key, Press ? IE_Pressed : Params.Event);
+    if (ParryKey)
+    {
+        // PlayerInput can synthesize releases while the physical button
+        // remains down. Only a matching controller edge ends the hold.
+        if (Press) PendingParries.Add(Params.Key);
+        else if (Params.Event == IE_Released)
+            if (auto* Hero = GetPawn<AOrcenFighter>()) Hero->EndParry(Params.Key);
+    }
+    // Resolve B from the physical edges. Unreal can dispatch queued actions
+    // after opening and closing tuning, including synthetic releases.
+    if (Params.Key == EKeys::Gamepad_FaceButton_Right)
+    {
+        if (auto* Hero = GetPawn<AOrcenFighter>())
+        {
+            if (Press) Hero->BeginRollSprint();
+            else if (Params.Event == IE_Released) Hero->ReleaseRollSprint();
+        }
+    }
+    return Super::InputKey(Params);
+}
