@@ -6,7 +6,7 @@ Use the default roster and settings for the abbey checks. Restart between routes
 
 [Opening ambush](#opening-ambush) · [Combat](#combat) · [Crouch cover](#crouch-cover) · [Gallery](#gallery) · [Ladder](#ladder) · [Caster and priest](#caster-and-priest) · [Bystanders](#bystanders) · [Detection](#detection) · [Search](#search) · [Hills](#hills)
 
-**Set the camera.** In **Stamina / camera**, invert mouse and controller pitch separately. Vertical sensitivity starts at 0.65×, with 15° up and 40° down. Raising the upper limit past about 22° can push the camera against the ground and bring it closer.
+**Set the camera.** In **Stamina / camera**, invert mouse and controller pitch separately. Vertical sensitivity starts at 0.65×, with 15° up and 40° down. Raising the upper limit past about 22° can push the camera against the ground and bring it closer. Try turning beside a wall and then walking around its corner. Your aim follows your input while the camera pulls in for clearance and eases back once the view opens. If the camera gets close enough that your character fills the view, the body and knife fade until there’s more room.
 
 ## Opening ambush
 

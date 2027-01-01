@@ -247,8 +247,8 @@ void AOrcenHUD::DrawHUD()
     if (bVision)
     {
         const int32 Total = Coverage.Visible + Coverage.Past + Coverage.Unchecked;
-        const int32 Rows = FMath::Clamp(FMath::FloorToInt((H-427.f)/24.f),0,Searches.Num());
-        Rect(30,132,285,126+24*Rows,Dark);
+        const int32 SearchRows = FMath::Clamp(FMath::FloorToInt((H-427.f)/24.f),0,Searches.Num());
+        Rect(30,132,285,126+24*SearchRows,Dark);
         Label(TEXT("SEARCH  COVERAGE"),47,141,Gold,.98f);
         auto Key = [&](float Top, FColor Tint, const TCHAR* Title, int32 Count)
         {
@@ -262,11 +262,11 @@ void AOrcenHUD::DrawHUD()
         Key(171,OrcenCoverage::VisibleColor,TEXT("Visible now"),Coverage.Visible);
         Key(198,OrcenCoverage::PastColor,TEXT("Seen earlier"),Coverage.Past);
         Key(225,OrcenCoverage::UncheckedColor,TEXT("Unchecked"),Coverage.Unchecked);
-        for (int32 I = 0; I < Rows; ++I)
+        for (int32 I = 0; I < SearchRows; ++I)
         {
             const auto* Lead = Searches[I];
             const float Top = 253+24*I;
-            if (I+1 == Rows && Rows < Searches.Num())
+            if (I+1 == SearchRows && SearchRows < Searches.Num())
             {
                 Label(FString::Printf(TEXT("+ %d more searches"),Searches.Num()-I),47,Top,Gold,.91f);
                 break;

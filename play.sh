@@ -41,6 +41,7 @@ verify_game() {
 test_game() {
     verify_game "$1" Menu
     verify_game "$1" Camera
+    verify_game "$1" Orbit
     verify_game "$1" Combat
     verify_game "$1" Knife
     verify_game "$1" Approach

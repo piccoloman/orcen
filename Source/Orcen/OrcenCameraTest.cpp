@@ -6,6 +6,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/PoseableMeshComponent.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerInput.h"
@@ -100,21 +101,46 @@ void AOrcenFighter::RunCameraTest()
             {1.213f,51.64,-24.14}, {1.315f,46.80,-17.39}, {1.415f,46.38,-9.75}, {1.820f,46.38,-5.71},
             {2.350f,17.88,-16.29}
         };
-        struct FCameraReplay { double X, WallClearance, Facing; TConstArrayView<FCameraKey> Keys; };
+        // 18:26:40 capture, game time 23.119–25.239. A brief second nudge
+        // past the panel corner took the settled view from 340 cm to 122 cm
+        // of horizontal reach even though the player never moved.
+        static const FCameraKey DeskCornerReturn[] = {
+            {0.f,-14.82,-15.08}, {.100f,-16.03,-15.08}, {.202f,-21.66,-15.08},
+            {.304f,-27.87,-15.08}, {.406f,-34.05,-15.08}, {.507f,-40.22,-15.08},
+            {.607f,-46.23,-15.08}, {.707f,-49.05,-15.08}, {.808f,-49.28,-15.08},
+            {1.110f,-49.28,-15.08}, {1.210f,-50.24,-15.08}, {1.311f,-55.35,-15.08},
+            {1.412f,-55.93,-15.08}, {1.513f,-53.23,-15.08}, {1.614f,-43.65,-15.08},
+            {1.714f,-33.76,-15.08}, {1.815f,-26.01,-14.48}, {1.917f,-25.98,-8.20},
+            {2.018f,-25.98,-1.77}, {2.120f,-25.98,.26}
+        };
+        struct FCameraReplay
+        {
+            double X, WallClearance, Facing;
+            TConstArrayView<FCameraKey> Keys;
+            bool bCheckCornerReturn = false;
+        };
         static const FCameraReplay Replays[] = {
             {-1972.29,49.792,98.91,FastTurn}, {-1977.326,39.001,102.6,SlowTurn},
             {-1933.001,68.850,11.77,DeskTilt}, {-1946.393,59.859,-161.30,DeskTiltAndTurn},
-            {-1946.393,59.859,-161.30,DeskTiltAtSide}
+            {-1946.393,59.859,-161.30,DeskTiltAtSide},
+            {-1933.004,63.294,1.03,DeskCornerReturn,true}
         };
         static EConfined Step = bLadderOnly ? EConfined::LadderFightSetup : EConfined::Setup;
         static float Started = 0.f;
         static bool bCrawledInside = false, bViewStayedUsable = true, bTunnelTilt = false, bCapturedCrawl = false;
         static int32 ReplayIndex = 0;
         static FVector ReplayPosition, PreviousReplayEye;
+        static FRotator PreviousReplayAim;
         static float PreviousReplayTime = 0.f;
         static double WorstReplayJump = 0., WorstReplayAngle = 0., MinReplayReach = 0., MinNominalReach = 0.;
         static double WorstAimError = 0., ClosestSnapAngleError = 0., ReachAtSnap = 0.;
         static bool bReplayStable = true, bNominalObstructed = false, bReplayCaptured = false;
+        struct FCornerReturn
+        {
+            double WorstCorrection = 0., TotalCorrection = 0.;
+            bool bContinuous = true;
+        };
+        static FCornerReturn CornerReturn;
         struct FDeskWalk
         {
             FVector Eye, Pawn, HoldOffset;
@@ -174,6 +200,28 @@ void AOrcenFighter::RunCameraTest()
             SetActorLocationAndRotation(At,FRotator(0.,Look.Yaw,0.));
             GetCharacterMovement()->SetMovementMode(MOVE_Walking);
             PC->SetControlRotation(Look);
+        };
+        const auto IsolateConfinedFixture = [&]()
+        {
+            T.bEnableAI = false;
+            // The opening trials use the live roster. Its patrols can reach
+            // the ladder before the frame-based opening ends at lower FPS.
+            for (TActorIterator<AOrcenFighter> It(World); It; ++It)
+                if (*It != this && It->Kind) It->Destroy();
+
+            // Keep the normal HUD active during framing captures. A living
+            // guard well outside the fixture prevents the victory overlay.
+            FActorSpawnParameters Spawn;
+            Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+            if (auto* Guard = World->SpawnActor<AOrcenFighter>(
+                Pos+FVector(6000.,0.,0.),FRotator::ZeroRotator,Spawn))
+            {
+                Guard->InitializeEnemy(1,FVector::ZeroVector);
+                Guard->SetActorHiddenInGame(true);
+                Guard->SetActorEnableCollision(false);
+                Guard->SetActorTickEnabled(false);
+                Guard->GetCharacterMovement()->SetComponentTickEnabled(false);
+            }
         };
         const auto ClearCamera = [&]()
         {
@@ -256,7 +304,7 @@ void AOrcenFighter::RunCameraTest()
         switch (Step)
         {
         case EConfined::Setup:
-            T.bEnableAI = false;
+            IsolateConfinedFixture();
             Place({-1935.,1160.,98.15},FRotator::ZeroRotator);
             Send(EKeys::C,1.f,IE_Pressed);
             Send(EKeys::C,0.f,IE_Released);
@@ -404,12 +452,14 @@ void AOrcenFighter::RunCameraTest()
             Expect(IsUnderLowCover() && VisibleBody() && ClearCamera() && (ReplayIndex>=2 || !NominalArm().bBlocked) &&
                 FVector::Dist2D(Pos,Eye) > 275.,TEXT("the recorded desk replay starts with a clear third-person arm"));
             PreviousReplayEye = Eye;
+            PreviousReplayAim = Aim;
             PreviousReplayTime = Now;
             WorstReplayJump = WorstReplayAngle = WorstAimError = ReachAtSnap = 0.;
             MinReplayReach = MinNominalReach = DBL_MAX;
             ClosestSnapAngleError = DBL_MAX;
             bReplayStable = true;
             bNominalObstructed = bReplayCaptured = false;
+            CornerReturn = {};
             Next(EConfined::Replay);
             break;
         case EConfined::Replay:
@@ -456,6 +506,27 @@ void AOrcenFighter::RunCameraTest()
             MinNominalReach = FMath::Min(MinNominalReach,Nominal.Reach);
             bReplayStable &= bStable;
             bNominalObstructed |= Nominal.bBlocked;
+            if (Replay.bCheckCornerReturn)
+            {
+                // Remove ordinary orbital motion, so a slow turn cannot hide
+                // a large collision-driven move towards and away from the pawn.
+                const FVector OrbitedEye = Pos+Aim.RotateVector(PreviousReplayAim.UnrotateVector(PreviousReplayEye-Pos));
+                const double Correction = FVector::Dist(Eye,OrbitedEye);
+                const double Limit = 2.+500.*(Now-PreviousReplayTime);
+                const auto Probe = FCollisionShape::MakeSphere(FMath::Max(2.f,Boom->ProbeSize-1.f));
+                const bool bSweptClear = !World->SweepTestByChannel(PreviousReplayEye,Eye,FQuat::Identity,ECC_Camera,Probe,Query);
+                if (CornerReturn.bContinuous && (Correction > Limit || !bSweptClear))
+                    UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST desk corner at %.3fs yaw %.2f corrected %.1f / %.1f cm clear sweep %d"),
+                        Age,Aim.Yaw,Correction,Limit,bSweptClear);
+                CornerReturn.bContinuous &= Correction <= Limit && bSweptClear;
+                CornerReturn.WorstCorrection = FMath::Max(CornerReturn.WorstCorrection,Correction);
+                if (Age >= 1.110f && Age <= 1.917f) CornerReturn.TotalCorrection += Correction;
+                if (bScreenshots && !bReplayCaptured && Age >= 1.42f)
+                {
+                    Capture(TEXT("DeskPanelTurn"));
+                    bReplayCaptured = true;
+                }
+            }
             if (bScreenshots && ReplayIndex < 2 && !bReplayCaptured && (ReplayIndex == 0
                 ? Aim.Yaw < -31. && Aim.Yaw > -38. : Age > 1.36f && Aim.Yaw < -52.5))
             {
@@ -463,6 +534,7 @@ void AOrcenFighter::RunCameraTest()
                 bReplayCaptured = true;
             }
             PreviousReplayEye = Eye;
+            PreviousReplayAim = Aim;
             PreviousReplayTime = Now;
 
             int32 Index = 1;
@@ -477,7 +549,16 @@ void AOrcenFighter::RunCameraTest()
                 "reach at recorded snap %.1f cm within %.2f degrees, max controller aim error %.2f degrees"),
                 ReplayIndex+1,WorstReplayJump,WorstReplayAngle,bNominalObstructed,MinReplayReach,MinNominalReach,Reach,
                 ReachAtSnap,ClosestSnapAngleError,WorstAimError);
-            if (bTiltReplay)
+            if (Replay.bCheckCornerReturn)
+            {
+                UE_LOG(LogTemp,Display,TEXT("ORCEN_CAMERA_TEST desk corner maximum frame correction %.1f cm, total during reversal %.1f cm"),
+                    CornerReturn.WorstCorrection,CornerReturn.TotalCorrection);
+                Expect(bNominalObstructed && bReplayStable && CornerReturn.bContinuous && !Nominal.bBlocked && Reach > 275.,
+                    TEXT("the recorded desk corner turn and reversal keep a clear, continuous third-person view"));
+                Expect(MinReplayReach > 175. && CornerReturn.TotalCorrection < 300.,
+                    TEXT("the desk corner reversal preserves useful reach without pulling the camera in and out"));
+            }
+            else if (bTiltReplay)
                 Expect(bReplayStable && !Nominal.bBlocked && Reach > 275.,
                     TEXT("tilting while still under the desk avoids a view cut and returns smoothly to a clear shoulder view"));
             else
@@ -555,6 +636,9 @@ void AOrcenFighter::RunCameraTest()
             Expect(DeskWalk.bExited && DeskWalk.bContinuous && !IsUnderLowCover() &&
                 FVector::Dist2D(Pos,Eye) > 140. && VisibleBody() && ClearCamera(),
                 TEXT("backing out restores third-person distance smoothly without a view cut"));
+            PC->FlushPressedKeys();
+            Send(EKeys::Gamepad_LeftX,0.f);
+            Send(EKeys::Gamepad_LeftY,0.f);
             SetCrouchedStance(false);
             Place(OrcenGallery::LadderFoot(),FRotator(0.,180.,0.));
             // Look into the formerly forbidden yaw range before taking the first grip.
@@ -563,6 +647,9 @@ void AOrcenFighter::RunCameraTest()
             break;
         case EConfined::LadderSetup:
             if (Age<.15f) break;
+            Expect(Pos.Equals(OrcenGallery::LadderFoot(),.5) && GetCharacterMovement()->IsMovingOnGround() &&
+                GetVelocity().IsNearlyZero() && MovementAxes(PC).IsNearlyZero(),
+                TEXT("the ladder orbit starts stationary at the foot without movement input"));
             Expect(AvailableTraversal()==EOrcenTraversal::LadderUp,TEXT("ladder offers a mount while looking away from it"));
             Orbit.LastControl = PC->GetControlRotation().Yaw;
             Orbit.LastView = Aim.Yaw;
@@ -623,7 +710,7 @@ void AOrcenFighter::RunCameraTest()
             break;
         }
         case EConfined::LadderFightSetup:
-            T.bEnableAI = false;
+            if (bLadderOnly) IsolateConfinedFixture();
             Place(OrcenGallery::LadderFoot(),FRotator(-13.,180.,0.));
             Send(EKeys::SpaceBar,1.f,IE_Pressed);
             Send(EKeys::SpaceBar,0.f,IE_Released);

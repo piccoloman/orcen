@@ -41,7 +41,9 @@ The launcher opens the latest verified checkpoint. On a fresh checkout it builds
 | Hide or restore debug overlays during play | — | F3 |
 | Save the last 15 seconds | Menu → Save last 15s | F8 |
 
-Look freely around the player while climbing, holding a rung, or getting on or off a ladder. Y, both triggers, both stick buttons, View and D-pad Up are unassigned during play. If you use a controller, F2, F3, F5 and F8 keep the prompts in controller mode.
+Look freely around the player while climbing, holding a rung, or getting on or off a ladder. When a wall leaves little room to look back, the [camera](Docs/CameraPlan.md) moves closer and fades your character and knife if they block the view.
+
+Y, both triggers, both stick buttons, View and D-pad Up are unassigned during play. If you use a controller, F2, F3, F5 and F8 keep the prompts in controller mode.
 
 ## Playtest and develop
 

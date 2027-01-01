@@ -117,6 +117,30 @@ void AOrcenFighter::RunTraversalTest()
         SetActorLocationAndRotation(At,FRotator(0,Yaw,0),false,nullptr,ETeleportType::TeleportPhysics);
         PC->SetControlRotation(FRotator(-13,Yaw,0));
     };
+    struct FCameraTravel
+    {
+        double Reach=-1., MinimumReach=DBL_MAX, LargestGrowth=0.;
+        bool bSafePath=true, bSmoothReturn=true;
+    };
+    static FCameraTravel VaultCamera, WallCamera;
+    auto SampleCamera=[&](FCameraTravel& Travel)
+    {
+        const FVector Pivot=CameraFollow.Pivot;
+        const FVector Eye=PC->PlayerCameraManager->GetCameraLocation();
+        const FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenTraversalCamera),false,this);
+        const auto Probe=FCollisionShape::MakeSphere(FMath::Max(1.f,Boom->ProbeSize-1.f));
+        Travel.bSafePath &= !GetWorld()->OverlapBlockingTestByChannel(Eye,FQuat::Identity,Boom->ProbeChannel,Probe,Query) &&
+            !GetWorld()->LineTraceTestByChannel(Pivot,Eye,Boom->ProbeChannel,Query);
+        const double Reach=FVector::Dist(Eye,Pivot);
+        if (Travel.Reach>=0.)
+        {
+            const double Growth=Reach-Travel.Reach;
+            Travel.LargestGrowth=FMath::Max(Travel.LargestGrowth,Growth);
+            Travel.bSmoothReturn &= Growth<6.+1100.*GetWorld()->GetDeltaSeconds();
+        }
+        Travel.MinimumReach=FMath::Min(Travel.MinimumReach,Reach);
+        Travel.Reach=Reach;
+    };
     if (Trial==17)
     {
         // 15:05:24, game time 19.1059. The crouch sprint hit the southeast
@@ -312,10 +336,71 @@ void AOrcenFighter::RunTraversalTest()
             Check(Now-ReleasedAt<2. && At.Equals(LadderTop(),3.) && GetCharacterMovement()->IsMovingOnGround() &&
                 PullFrames>=10 && PelvisArticulation>12. && PreviousPose[1].X<-InnerX,
                 TEXT("clearing the guard plays a visible pull-over and lands on the gallery"));
-            Finish();
+            ++Trial;
+            Start=-1.;
             return;
         }
         Drive(1.f);
+        return;
+    }
+    if (Trial==19)
+    {
+        static bool bTurning=true, bCorner=false, bFreeAim=true;
+        static double BlockedReach=0., LastShoulder=0., MaxSideShift=0.;
+        static bool bShoulderSampled=false, bSteadyShoulder=true;
+        auto Look=[PC](float Axis)
+        {
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_RightX,IE_Axis,Axis,1));
+        };
+        if (Start<0.)
+        {
+            Place({-1804.,-430.,98.15},90.);
+            SetCrouchedStance(false);
+            Start=Now;
+            return;
+        }
+        const double Age=Now-Start;
+        if (Age<.30) return;
+        const FRotator Aim=PC->GetControlRotation(), Visible=PC->PlayerCameraManager->GetCameraRotation();
+        const double Yaw=FRotator::NormalizeAxis(Aim.Yaw);
+        const FVector At=GetActorLocation();
+        SampleCamera(WallCamera);
+        bFreeAim &= FMath::Abs(FRotator::NormalizeAxis(Visible.Yaw-Yaw))<1.+90.*GetWorld()->GetDeltaSeconds() &&
+            FMath::Abs(FRotator::NormalizeAxis(Visible.Pitch-Aim.Pitch))<.5;
+        if (bTurning)
+        {
+            Look(Yaw>2. ? -.5f : 0.f);
+            if (Yaw<=2.) { bTurning=false; Since=Now; }
+        }
+        else if (!bCorner && Now-Since>.24)
+        {
+            bCorner=true;
+            BlockedReach=WallCamera.Reach;
+        }
+        if (bCorner)
+        {
+            const FVector Right=FRotationMatrix(FRotator(0.,Yaw,0.)).GetUnitAxis(EAxis::Y);
+            const double Shoulder=Right.Dot(PC->PlayerCameraManager->GetCameraLocation()-CameraFollow.Pivot);
+            if (bShoulderSampled)
+            {
+                const double Shift=FMath::Abs(Shoulder-LastShoulder);
+                MaxSideShift=FMath::Max(MaxSideShift,Shift);
+                bSteadyShoulder &= Shift<6.+850.*GetWorld()->GetDeltaSeconds();
+            }
+            LastShoulder=Shoulder;
+            bShoulderSampled=true;
+        }
+        if (bCorner && At.Y>-700.) Drive(0.f,-.85f);
+        else Drive(0.f);
+        const bool bRecovered=bCorner && At.Y<=-700. && WallCamera.Reach>OrcenTuning().CameraDistance*.85;
+        if (!bRecovered && Age<5.) return;
+        Look(0.f);
+        UE_LOG(LogTemp,Display,TEXT("Foot corner camera from %.1f blocked to %.1f cm, largest extension %.1f and side shift %.1f cm/sample"),
+            BlockedReach,WallCamera.Reach,WallCamera.LargestGrowth,MaxSideShift);
+        Check(bRecovered && bFreeAim && WallCamera.bSafePath && WallCamera.bSmoothReturn && bSteadyShoulder &&
+            BlockedReach<OrcenTuning().CameraDistance*.65 && WallCamera.Reach>BlockedReach+100.,
+            TEXT("turning the camera into a solid wall and walking around its corner preserve free aim and recover a clear view smoothly"));
+        Finish();
         return;
     }
     if (Start<0.)
@@ -734,6 +819,7 @@ void AOrcenFighter::RunTraversalTest()
     Last=Pos;
     if (Trial==3 && (IsClimbing() || (bStarted && IsAirborne())))
     {
+        SampleCamera(VaultCamera);
         if (VaultView.Began<0.) VaultView.Began=Now;
         const double VaultAge=Now-VaultView.Began;
         const FRotator Control=PC->GetControlRotation();
@@ -926,14 +1012,23 @@ void AOrcenFighter::RunTraversalTest()
                 TGuardValue<float> Solo(OrcenTuning().AlertRadius,0.f);
                 // A witness arriving along the rail has lost contact and
                 // wants to descend. Its first grip is occupied at Z ~284.
-                Guard->SetActorLocationAndRotation({-2046.,-173.,518.15},FRotator(0.,-86.,0.));
+                Guard->SetActorLocationAndRotation({-2046.,-173.,518.15},FRotator(0.,-95.,0.));
                 Guard->bAlerted=true;
                 Guard->LastKnown=Guard->ApproachPoint=LadderFoot();
-                for (float T=0.f; T<.5f && !Guard->bHasContact; T+=Dt)
+                Check(!Guard->CanJoinLadder(true) && !Guard->SensePlayer(this).IsVisible(),
+                    TEXT("the witness starts blocked at the ladder with the player outside its view"));
+                // At higher frame rates contact can return before the
+                // guard has had enough time to finish turning.
+                const auto Reacquired = [&]
+                {
+                    return Guard->bHasContact && Guard->GetActorForwardVector().X>.2 &&
+                        Guard->LastKnown.Equals(Pos,.1);
+                };
+                for (float T=0.f; T<.5f && !Reacquired(); T+=Dt)
                     Guard->UpdateEnemy(Dt,this);
-                Check(Guard->bHasContact && Guard->GetActorForwardVector().X>.2 &&
-                    Guard->LastKnown.Equals(Pos,.1) && !Guard->CanHitOnLadder(this),
+                Check(Reacquired() && !Guard->CanHitOnLadder(this),
                     TEXT("blocked witness turns toward the ladder and reacquires the lower hold"));
+                Guard->ConsumeMovementInputVector();
                 Guard->LeaveSearch();
                 Guard->SetAction(EOrcenAction::Idle);
                 Guard->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
@@ -1037,6 +1132,18 @@ void AOrcenFighter::RunTraversalTest()
         bFell=true;
         bSafe &= !CanClimb() && Action!=EOrcenAction::Roll && Stamina==MaxStamina;
         return;
+    }
+    if (Trial==3 && bFell)
+    {
+        if (ExitTime<0.) ExitTime=Now;
+        SampleCamera(VaultCamera);
+        const bool bRecovered=VaultCamera.Reach>OrcenTuning().CameraDistance*.85;
+        if (!bRecovered && Now-ExitTime<1.2) return;
+        UE_LOG(LogTemp,Display,TEXT("Vault camera minimum %.1f, recovered %.1f cm, largest extension %.1f cm/sample"),
+            VaultCamera.MinimumReach,VaultCamera.Reach,VaultCamera.LargestGrowth);
+        Check(bRecovered && VaultCamera.bSafePath && VaultCamera.bSmoothReturn &&
+            VaultCamera.MinimumReach<OrcenTuning().CameraDistance*.85,
+            TEXT("vault release and landing keep the camera clear and restore the follow distance without a snap"));
     }
     if (Trial<2)
     {

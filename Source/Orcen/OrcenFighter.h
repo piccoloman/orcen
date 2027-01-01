@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/HitResult.h"
 #include "GameFramework/Character.h"
 #include "InputCoreTypes.h"
 #include "OrcenTuning.h"
@@ -113,6 +114,18 @@ struct FOrcenClimb
     EOrcenTraversal Mode = EOrcenTraversal::Mantle;
 };
 
+struct FOrcenCameraDiagnostics
+{
+    double GameTime = -1.;
+    FVector IntendedPosition = FVector::ZeroVector, ActualPosition = FVector::ZeroVector;
+    // Chosen shift in view coordinates (forward, right, up), in centimetres.
+    FVector Offset = FVector::ZeroVector;
+    FRotator Aim = FRotator::ZeroRotator, Rendered = FRotator::ZeroRotator;
+    double IntendedDistance = 0., ActualDistance = 0.;
+    FHitResult BlockingHit;
+    float Fade = 0.f;
+};
+
 UCLASS()
 class ORCEN_API AOrcenFighter : public ACharacter
 {
@@ -126,6 +139,7 @@ public:
     virtual void InitializeEnemy(int32 EnemyKind, FVector PatrolOffset);
     virtual void Landed(const FHitResult& Hit) override;
     virtual void CalcCamera(float Dt, FMinimalViewInfo& OutResult) override;
+    const FOrcenCameraDiagnostics& GetCameraDiagnostics() const { return CameraDiagnostics; }
     bool IsAirborne() const;
     bool IsUnderLowCover() const;
     bool TryClimb(FVector WorldDir);
@@ -291,13 +305,21 @@ private:
     bool bHoldingParry = false;
     float ParryDrained = 0.f;
     float CameraKick = 0.f;
+    FOrcenCameraDiagnostics CameraDiagnostics;
     float LadderViewBlend = 0.f;
     float LowCoverBlend = 0.f;
     TOptional<FBox> CoverCameraRoof;
-    bool bRestoringCoverCamera = false;
-    double CoverArmYaw = 0.;
-    TOptional<FVector> PreviousCamera;
-    FVector PreviousCameraPivot = FVector::ZeroVector;
+    struct FCameraFollow
+    {
+        FVector Eye = FVector::ZeroVector;
+        FVector Pivot = FVector::ZeroVector;
+        FVector Pawn = FVector::ZeroVector;
+        double Time = -1.;
+        double Distance = 0.;
+        double Shoulder = 0.;
+        double ClearTime = 0.;
+        bool bRetracted = false;
+    } CameraFollow;
     bool bViewInitialized = false;
     static constexpr double SprintHoldSeconds = .15;
     double RollSprintStart = -1.;
@@ -532,6 +554,7 @@ private:
     void RunBystanderTest();
     void RunBodyTest();
     void RunCameraTest();
+    void RunOrbitTest(float Dt);
     float BoltTime = 0.f, BoltDamage = 0.f;
     FVector BoltVelocity = FVector::ZeroVector, BoltLocation = FVector::ZeroVector;
     double BoltPitch = 0., BoltOffset = 65., BoltAimDistance = 0.;

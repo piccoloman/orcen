@@ -65,6 +65,10 @@ void UOrcenVisuals::BeginPlay()
 
 void UOrcenVisuals::Outfit(int32 Kind)
 {
+    SetCameraProximity(1.f);
+    bCameraFadePrepared = false;
+    BodyFadeSlots.Reset();
+    KnifeFadeSlots.Reset();
     CurrentKind = Kind;
     static const FLinearColor Plate[] = {
         {0.09f, 0.30f, 0.37f}, {0.92f, 0.74f, 0.48f}, {0.86f, 0.12f, 0.045f},
@@ -91,6 +95,65 @@ void UOrcenVisuals::Outfit(int32 Kind)
         Halo->SetVisibility(Kind == 5);
         ShowHealing(nullptr,0.f);
     }
+}
+
+void UOrcenVisuals::PrepareCameraFade()
+{
+    bCameraFadePrepared = true;
+    auto AddSlot = [this](UMeshComponent& Mesh, int32 Index, UMaterialInterface* Variant,
+        TArray<FOrcenCameraFadeSlot>& Slots)
+    {
+        auto& Slot = Slots.AddDefaulted_GetRef();
+        Slot.Normal = Mesh.GetMaterial(Index);
+        if (!Slot.Normal || !Variant) return;
+        Slot.Fade = UMaterialInstanceDynamic::Create(Variant, this);
+        if (Slot.Fade) Slot.Fade->CopyMaterialUniformParameters(Slot.Normal);
+    };
+    for (int32 Index = 0; Index < Body->GetNumMaterials(); ++Index)
+    {
+        const auto* Source = Body->GetSkinnedAsset()->GetMaterials()[Index].MaterialInterface.Get();
+        const FString Name = Source ? Source->GetName() + TEXT("_CameraFade") : FString();
+        auto* Variant = Name.IsEmpty() ? nullptr :
+            LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/Game/CameraFade/%s.%s"), *Name, *Name));
+        AddSlot(*Body, Index, Variant, BodyFadeSlots);
+    }
+    auto* Blade = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/CameraFade/M_KnifeCameraFade.M_KnifeCameraFade"));
+    for (int32 Index = 0; Index < Knife->GetNumMaterials(); ++Index)
+        AddSlot(*Knife, Index, Blade, KnifeFadeSlots);
+}
+
+void UOrcenVisuals::ApplyCameraFade(UMeshComponent& Mesh, const TArray<FOrcenCameraFadeSlot>& Slots, bool bSwitchMaterials)
+{
+    static const FName OpacityParameter(TEXT("CameraOpacity"));
+    for (int32 Index = 0; Index < Slots.Num(); ++Index)
+    {
+        const auto& Slot = Slots[Index];
+        if (!Slot.Fade) continue;
+        if (CameraOpacity < 1.f) Slot.Fade->SetScalarParameterValue(OpacityParameter, CameraOpacity);
+        if (bSwitchMaterials)
+        {
+            UMaterialInterface* Material = CameraOpacity < 1.f ? Slot.Fade.Get() : Slot.Normal.Get();
+            Mesh.SetMaterial(Index, Material);
+        }
+    }
+    // Leave each mesh's animation visibility alone, including ladder knife
+    // stowing. Hiding the render primitive cannot affect the rig or its traces.
+    Mesh.SetHiddenInGame(CameraOpacity <= 0.f);
+}
+
+void UOrcenVisuals::SetCameraProximity(float Opacity)
+{
+    if (!Body || !Knife) return;
+    const auto* Fighter = CastChecked<AOrcenFighter>(GetOwner());
+    if (Fighter->RosterKind() != 0 || !Fighter->IsLocallyControlled()) Opacity = 1.f;
+    Opacity = FMath::Clamp(Opacity, 0.f, 1.f);
+    if (CameraOpacity == Opacity) return;
+    if (Opacity < 1.f && !bCameraFadePrepared) PrepareCameraFade();
+    const bool bSwitchMaterials = (CameraOpacity < 1.f) != (Opacity < 1.f);
+    CameraOpacity = Opacity;
+    ApplyCameraFade(*Body, BodyFadeSlots, bSwitchMaterials);
+    ApplyCameraFade(*Knife, KnifeFadeSlots, bSwitchMaterials);
 }
 
 void UOrcenVisuals::MakePriestEffects()
@@ -169,6 +232,9 @@ void UOrcenVisuals::TickComponent(float Dt, ELevelTick TickType, FActorComponent
     if (!Body) return;
     const AOrcenFighter& Fighter = *CastChecked<AOrcenFighter>(GetOwner());
     if (Fighter.RosterKind() != CurrentKind) Outfit(Fighter.RosterKind());
+    const bool bLocalPlayer = CurrentKind == 0 && Fighter.IsLocallyControlled();
+    if (bLocalPlayer && !bCameraFadePrepared) PrepareCameraFade();
+    if (!bLocalPlayer && CameraOpacity < 1.f) SetCameraProximity(1.f);
     Animate(Fighter, Dt);
 }
 

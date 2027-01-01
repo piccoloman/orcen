@@ -6,8 +6,20 @@
 
 class AOrcenFighter;
 class UAnimSequence;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
+class UMeshComponent;
 class UPoseableMeshComponent;
 class UStaticMeshComponent;
+
+USTRUCT()
+struct FOrcenCameraFadeSlot
+{
+    GENERATED_BODY()
+
+    UPROPERTY() TObjectPtr<UMaterialInterface> Normal;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> Fade;
+};
 
 /** Samples locomotion clips and layers procedural attacks at the fighter's exact action time. */
 UCLASS()
@@ -19,10 +31,14 @@ public:
     virtual void BeginPlay() override;
     virtual void TickComponent(float DeltaSeconds, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
     bool LowPose(FVector& Chest, FVector& Head) const;
+    void SetCameraProximity(float Opacity);
+    float CameraProximity() const { return CameraOpacity; }
 
 private:
     UPROPERTY() TObjectPtr<UPoseableMeshComponent> Body;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> Knife;
+    UPROPERTY() TArray<FOrcenCameraFadeSlot> BodyFadeSlots;
+    UPROPERTY() TArray<FOrcenCameraFadeSlot> KnifeFadeSlots;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> Halo;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> HealBeam;
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> HealLights;
@@ -48,6 +64,8 @@ private:
     float SprintAlpha = 0.f;
     float HealAlpha = 0.f;
     bool bOnLadderLastTick = false;
+    float CameraOpacity = 1.f;
+    bool bCameraFadePrepared = false;
     float LadderCrouchAlpha = 0.f;
     float LadderRest = 0.f;
     float RestingRung = 0.f;
@@ -56,6 +74,8 @@ private:
     float ReleaseTime = 0.f;
 
     void Outfit(int32 Kind);
+    void PrepareCameraFade();
+    void ApplyCameraFade(UMeshComponent& Mesh, const TArray<FOrcenCameraFadeSlot>& Slots, bool bSwitchMaterials);
     void MakePriestEffects();
     void ShowHealing(const AOrcenFighter* Patient, float Time);
     void Animate(const AOrcenFighter& Fighter, float Dt);

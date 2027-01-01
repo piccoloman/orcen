@@ -5,6 +5,7 @@
 #include "OrcenHills.h"
 #include "OrcenSearchCoverage.h"
 #include "OrcenVisuals.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
@@ -12,6 +13,8 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/HUD.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInput.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "HAL/FileManager.h"
 #include "InputKeyEventArgs.h"
 #include "Misc/CommandLine.h"
@@ -31,7 +34,7 @@ void AOrcenFighter::RunHillsTest()
     };
     static const FWalk Walks[] = {
         {TEXT("west knoll"), TEXT("WestKnoll.png"), {-1950.,0.,0.}, {-1000.,0.,0.}, {-220.,0.,0.}, 125., 14., false},
-        {TEXT("north hill"), TEXT("NorthHill.png"), {0.,760.,0.}, {760.,760.,0.}, {1580.,760.,0.}, 315., 29., false},
+        {TEXT("north hill"), TEXT("NorthHill.png"), {0.,760.,0.}, {760.,760.,0.}, {1700.,760.,0.}, 315., 29., false},
         {TEXT("south ridge"), TEXT("SouthRidge.png"), {1520.,-760.,0.}, {720.,-760.,0.}, {0.,-760.,0.}, 220., 22., true}
     };
     struct FWalkStats
@@ -41,6 +44,12 @@ void AOrcenFighter::RunHillsTest()
         bool bSmooth = true, bPrompt = false;
     };
     static FWalkStats Stats;
+    struct FCrestView
+    {
+        double Reach = -1., Closest = DBL_MAX, MaxExtension = 0., Turn = 0.;
+        bool bSafe = true, bFreeAim = true, bSmooth = true, bTerrainInPath = false;
+    };
+    static FCrestView CrestView;
     static int32 Failures = 0, WalkIndex = 0;
     static double Started = -1.;
     static bool bInitialized = false, bFinished = false;
@@ -84,9 +93,18 @@ void AOrcenFighter::RunHillsTest()
         if (++SpawnFrames==30) Capture(bOverview ? TEXT("Overview.png") : TEXT("Spawn.png"));
         return;
     }
-    auto Drive = [PC](float Forward)
+    auto Drive = [PC](float Forward, float Side=0.f)
     {
         PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_LeftY,IE_Axis,Forward,1));
+        PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_LeftX,IE_Axis,Side,1));
+    };
+    auto RawAxis = [PC](FKey Key, float Value)
+    {
+        FInputAxisProperties Properties;
+        if (FMath::IsNearlyZero(Value) || !PC->PlayerInput->GetAxisProperties(Key,Properties)) return Value;
+        const float Magnitude=FMath::Pow(FMath::Abs(Value)/Properties.Sensitivity,1.f/Properties.Exponent);
+        return FMath::Sign(Value)*(Properties.bInvert ? -1.f : 1.f)*
+            FMath::Lerp(Properties.DeadZone,1.f,FMath::Min(1.f,Magnitude));
     };
     auto Place = [](AOrcenFighter* Pawn, FVector At)
     {
@@ -237,11 +255,12 @@ void AOrcenFighter::RunHillsTest()
 
     const FWalk& Walk = Walks[WalkIndex];
     const double Sign = FMath::Sign(Walk.End.X-Walk.Start.X);
+    const bool bCrestCamera = WalkIndex==1 && !bScreenshots && !bOverview;
     if (Started<0.)
     {
         if (WalkIndex>0) Place(this,OnSurface(Walk.Start));
         SetCrouchedStance(Walk.bCrouch);
-        PC->SetControlRotation(FRotator(-13., Sign>0. ? 0. : 180., 0.));
+        PC->SetControlRotation(FRotator(bCrestCamera ? 8. : -13., Sign>0. ? 0. : 180., 0.));
         Stats = {};
         bCrestCaptured = false;
         Stats.Previous = GetActorLocation();
@@ -291,10 +310,59 @@ void AOrcenFighter::RunHillsTest()
             Walk.Label,*Pos.ToString(),*Step.ToString(),Dt,Move->MaxWalkSpeed,Stats.Air,Stats.Stalled,HeightError);
     Stats.bSmooth &= bSmoothStep;
     Stats.bPrompt |= CanClimb() || IsClimbing();
+    if (bCrestCamera && Now-Started>.15)
+    {
+        const FVector Pivot=Boom->GetComponentLocation()+Boom->TargetOffset;
+        const FVector Eye=PC->PlayerCameraManager->GetCameraLocation();
+        const FRotator Aim=PC->GetControlRotation(), Visible=PC->PlayerCameraManager->GetCameraRotation();
+        const FRotator AimError=(Visible-Aim).GetNormalized();
+        const FCollisionQueryParams CameraQuery(SCENE_QUERY_STAT(OrcenHillCrestCamera),false,this);
+        const auto Probe=FCollisionShape::MakeSphere(FMath::Max(1.f,Boom->ProbeSize-1.f));
+        const FVector Nominal=Pivot-Aim.Vector()*OrcenTuning().CameraDistance+Aim.RotateVector(Boom->SocketOffset);
+        FHitResult Obstruction;
+        CrestView.bTerrainInPath |= World->SweepSingleByChannel(Obstruction,Pivot,Nominal,FQuat::Identity,
+            Boom->ProbeChannel,Probe,CameraQuery) && Obstruction.GetComponent() &&
+            Obstruction.GetComponent()->ComponentHasTag(TEXT("OrcenHillTerrain"));
+        CrestView.bSafe &= !World->OverlapBlockingTestByChannel(Eye,FQuat::Identity,Boom->ProbeChannel,Probe,CameraQuery) &&
+            !World->LineTraceTestByChannel(CameraFollow.Pivot,Eye,Boom->ProbeChannel,CameraQuery);
+        CrestView.bFreeAim &= FMath::Abs(AimError.Yaw)<1.+90.*Dt && FMath::Abs(AimError.Pitch)<.5;
+        CrestView.Turn=FMath::Max(CrestView.Turn,FMath::Abs(FRotator::NormalizeAxis(Visible.Yaw)));
+        const double Reach=FVector::Dist(Eye,CameraFollow.Pivot);
+        if (CrestView.Reach>=0.)
+        {
+            const double Growth=Reach-CrestView.Reach;
+            CrestView.MaxExtension=FMath::Max(CrestView.MaxExtension,Growth);
+            CrestView.bSmooth &= Growth<6.+1100.*Dt;
+        }
+        CrestView.Reach=Reach;
+        CrestView.Closest=FMath::Min(CrestView.Closest,Reach);
+    }
     const bool bReached = (Pos.X-Walk.End.X)*Sign>=0.;
-    if (!bReached && Now-Started<14.) { Drive(1.f); return; }
+    if (!bReached && Now-Started<14.)
+    {
+        if (bCrestCamera)
+        {
+            const double Across=Pos.X-Walk.Crest.X;
+            const float Turn=FMath::Abs(Across)<145. ? (Across<0. ? .45f : -.45f) : 0.f;
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_RightX,IE_Axis,Turn,1));
+            const double Yaw=FMath::DegreesToRadians(PC->GetControlRotation().Yaw);
+            // Feed the raw stick values that Unreal maps to the desired world heading.
+            Drive(RawAxis(EKeys::Gamepad_LeftY,FMath::Cos(Yaw)),RawAxis(EKeys::Gamepad_LeftX,-FMath::Sin(Yaw)));
+        }
+        else Drive(1.f);
+        return;
+    }
 
     Drive(0.f);
+    if (bCrestCamera)
+    {
+        PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_RightX,IE_Axis,0.f,1));
+        UE_LOG(LogTemp,Display,TEXT("Hill crest camera yaw %.1f deg, closest %.1f, recovered %.1f cm, largest extension %.1f cm/sample"),
+            CrestView.Turn,CrestView.Closest,CrestView.Reach,CrestView.MaxExtension);
+        Check(CrestView.bSafe && CrestView.bFreeAim && CrestView.bSmooth && CrestView.bTerrainInPath &&
+            CrestView.Turn>12. && CrestView.Reach>OrcenTuning().CameraDistance*.85 && CrestView.Reach>CrestView.Closest+40.,
+            TEXT("crest and descent keep aim responsive and restore a clear follow view after terrain obstruction"));
+    }
     const bool bSmoothWalk = bReached && bGrounded && Stats.bSmooth && !Stats.bPrompt &&
         bCrouchedStance==Walk.bCrouch && FMath::Abs(Pos.Z-OnSurface(Walk.End).Z)<6. &&
         FMath::IsNearlyEqual(Stats.Peak,Walk.CrestHeight,9.) &&

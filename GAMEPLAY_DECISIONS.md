@@ -15,7 +15,9 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 ## Controls and aim
 
-**Keep aim under player control.** Preserve a free camera and directional fighting without lock-on. Let the player look all the way around, including while climbing, holding a rung, and getting on or off a ladder. Let them control pitch through a vault. Base ladder framing on the player and surrounding scenery. Keep pitch limits and camera collision. Lower the third-person camera smoothly as the player enters low cover, keep it lowered while they look around in place, and ease back on exit. Use a clear side or a closer view when needed while aim follows player input. When a tap rolls and a hold sprints, releasing a sprint must never trigger an unwanted roll.
+**Keep aim under player control.** Preserve a free camera and directional fighting without lock-on. Let the player look all the way around, including while climbing, holding a rung, and getting on or off a ladder. Let them control pitch through a vault, within the normal pitch limits. When a tap rolls and a hold sprints, releasing a sprint must never trigger an unwanted roll.
+
+**Ease the camera back into clear space.** Base framing on the player’s movement, stance and surroundings. Lower the view in low cover and widen it on ladders where space permits. Pull in as soon as collision requires it, then ease back toward the intended view when space opens. Keep aim responsive through each adjustment.
 
 **Let positioning change what an attack does.** Use the familiar attack input for a cut, a counter or a rear takedown. Let a short, interruptible step close the last gap to a takedown or climb so players can judge an opening without lining up exactly.
 

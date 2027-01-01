@@ -1,9 +1,11 @@
 #include "OrcenRecorder.h"
+#include "OrcenArena.h"
 #include "OrcenFighter.h"
 #include "OrcenGameMode.h"
 #include "OrcenHills.h"
 #include "OrcenSearchCoverage.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Components/PrimitiveComponent.h"
 #include "Containers/RingBuffer.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -63,6 +65,39 @@ namespace
     int32 IdOf(const AOrcenFighter* Fighter)
     {
         return Fighter ? Fighter->GuardId : -1;
+    }
+
+    const TCHAR* CameraSurface(const FHitResult& Hit)
+    {
+        if (Cast<APawn>(Hit.GetActor())) return TEXT("pawn");
+        if (const UPrimitiveComponent* Component = Hit.GetComponent())
+        {
+            if (Component->GetCollisionObjectType() == OrcenCover::LowRoof) return TEXT("low_roof");
+            if (Component->ComponentHasTag(TEXT("OrcenVaultRail"))) return TEXT("rail");
+            if (Component->ComponentHasTag(TEXT("OrcenStair"))) return TEXT("stair");
+            if (Component->ComponentHasTag(TEXT("OrcenHillTerrain"))) return TEXT("terrain");
+        }
+        return TEXT("solid");
+    }
+
+    void AppendCameraDiagnostics(FString& S, const FOrcenCameraDiagnostics& Camera, FRotator Look)
+    {
+        const FRotator Rendered = Camera.Rendered.GetNormalized();
+        const FRotator Aim = Camera.Aim.GetNormalized();
+        S += FString::Printf(TEXT(",\"camera\":{\"game_s\":%.4f,\"intended_pos\":%s,")
+            TEXT("\"intended_arm_cm\":%.1f,\"actual_arm_cm\":%.1f,\"offset\":%s,")
+            TEXT("\"rendered_look\":[%.2f,%.2f,%.2f],\"fade\":%.3f"),
+            Camera.GameTime, *Vec(Camera.IntendedPosition), Camera.IntendedDistance, Camera.ActualDistance,
+            *Vec(Camera.Offset), Rendered.Yaw, Rendered.Pitch, Rendered.Roll, Camera.Fade);
+        // The existing look field reports aim. Repeat it only when this
+        // camera solve used an earlier aim than the outer frame sampled.
+        if (!Aim.Equals(Look,.005))
+            S += FString::Printf(TEXT(",\"aim\":[%.2f,%.2f]"), Aim.Yaw, Aim.Pitch);
+        const FHitResult& Hit = Camera.BlockingHit;
+        if (Hit.bBlockingHit || Hit.bStartPenetrating)
+            S += FString::Printf(TEXT(",\"block\":{\"surface\":\"%s\",\"point\":%s,\"normal\":%s,\"initial_overlap\":%d}"),
+                CameraSurface(Hit), *Vec(Hit.ImpactPoint), *Vec(Hit.ImpactNormal), Hit.bStartPenetrating);
+        S += TEXT("}");
     }
 
     FString Settings(UWorld* World)
@@ -224,7 +259,13 @@ namespace
                 const FRotator View = F.GetControlRotation().GetNormalized();
                 const auto* PC = Cast<APlayerController>(F.GetController());
                 if (PC && PC->IsLocalController() && PC->PlayerCameraManager)
-                    S += FString::Printf(TEXT(",\"camera_pos\":%s"),*Vec(PC->PlayerCameraManager->GetCameraLocation()));
+                {
+                    const auto& Camera = F.GetCameraDiagnostics();
+                    const bool bSolvedView = Camera.GameTime >= 0. && PC->GetViewTarget() == &F;
+                    const FVector Eye = bSolvedView ? Camera.ActualPosition : PC->PlayerCameraManager->GetCameraLocation();
+                    S += FString::Printf(TEXT(",\"camera_pos\":%s"),*Vec(Eye));
+                    if (bSolvedView) AppendCameraDiagnostics(S, Camera, View);
+                }
                 // Both axes are positive up here, before camera inversion or pitch limits.
                 if (PC && F.IsAlive() && !bPaused)
                 {

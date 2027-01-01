@@ -126,7 +126,8 @@ Each scenario exits automatically.
 | `./play.sh -OrcenLowCoverTest` | Test sightlines, pursuit, melee and takedowns under cover. Check that the same guard takes the tunnel or goes around as crouch speed changes. |
 | `./play.sh -OrcenHillsTest` | Check ground support, pursuit and shared search across a crest. Confirm that hidden ground counts only after a guard sees it. Look for `ORCEN_HILLS_TEST PASS` in the log. |
 | `./play.sh -OrcenControlsTest` | Exercise the controller, keyboard and mouse bindings. |
-| `./play.sh -OrcenCameraTest` | Check camera pitch limits and response to held input. |
+| `./play.sh -OrcenCameraTest` | Check pitch limits, held input and recorded turns under low cover. |
+| `./play.sh -OrcenOrbitTest -OrcenDemoRoster` | Replay the moving approach to the desk, then check a crouched ladder hold and ascent, full orbit in the open and against a wall, close-range fade and recovery to the clear view. Look for `ORCEN_ORBIT_TEST PASS` in the log. |
 
 ### Check a build without publishing it
 
@@ -235,7 +236,7 @@ Start with the `session` header and the surrounding `frame` records. Then compar
 
 Each `input` record names the `action`. Check `pressed` for a press (1) or release (0) and `gamepad` for controller input. Compare the press with the actual combat event to see whether an action started.
 
-For camera troubleshooting, gameplay frames include `mouse_y` and `right_stick_y` before inversion. Positive values point up. The `look` pair gives controller yaw and pitch in degrees. When available, `camera_pos` records the camera manager’s cached view position as world X, Y and Z in centimeters. Compare it with the player’s `pos` to measure the camera’s distance and height relative to the player.
+For camera troubleshooting, gameplay frames include `mouse_y` and `right_stick_y` before inversion. Positive values point up. The `look` pair gives controller yaw and pitch in degrees. `camera_pos` gives the eye position as world X, Y and Z in centimeters. The `camera` object, when present, describes the local camera solver’s intended view and final result. [Read the camera diagnostics](CameraPlan.md#read-the-capture).
 
 B presses and releases record `roll_sprint`. Check `sprinting` for actual movement and `roll_spent` or `roll_denied` for the result of a roll attempt. Left Shift records `sprint`, and Left Alt or Mouse 4 records `roll`. The `left_trigger` and `right_trigger` fields record raw trigger positions for input troubleshooting.
 

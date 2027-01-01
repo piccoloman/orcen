@@ -100,6 +100,7 @@ AOrcenFighter::AOrcenFighter()
     Boom->TargetOffset = FVector(0, 0, 48);
     Boom->SocketOffset = FVector(0, 34, 0);
     Boom->bUsePawnControlRotation = true;
+    Boom->bDoCollisionTest = false; // CalcCamera resolves the complete view path.
     Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("FollowCamera"));
     Camera->SetupAttachment(Boom, USpringArmComponent::SocketName);
 
@@ -506,138 +507,319 @@ void AOrcenFighter::UpdateSprint(float Dt, bool bRequested)
 void AOrcenFighter::CalcCamera(float Dt, FMinimalViewInfo& OutResult)
 {
     Super::CalcCamera(Dt,OutResult);
-    const FVector BoomPivot = Boom->GetComponentLocation()+Boom->TargetOffset;
-    const FVector Requested = OutResult.Location;
-    if (!IsPlayerControlled() || !IsLocallyControlled() || !GetCharacterMovement()->IsMovingOnGround() ||
-        (!CoverCameraRoof && !bRestoringCoverCamera) || !PreviousCamera.IsSet() ||
-        FVector::DistSquared2D(BoomPivot,PreviousCameraPivot) >
-            FMath::Square(4.*GetCapsuleComponent()->GetScaledCapsuleRadius()))
+    if (!IsPlayerControlled() || !IsLocallyControlled())
     {
-        PreviousCamera = Requested;
-        PreviousCameraPivot = BoomPivot;
-        bRestoringCoverCamera = false;
-        CoverArmYaw = 0.;
+        CameraFollow = {};
         return;
     }
 
     UWorld* World = GetWorld();
+    auto* Visuals = FindComponentByClass<UOrcenVisuals>();
+    const FVector Pawn = GetActorLocation();
+    const auto* Capsule = GetCapsuleComponent();
+    const double Time = World->GetTimeSeconds();
+    const double Step = FMath::Clamp(double(Dt),0.,.05);
+    const bool bReset = CameraFollow.Time < 0. || Time-CameraFollow.Time > .25 ||
+        FVector::DistSquared(Pawn,CameraFollow.Pawn) > FMath::Square(4.*Capsule->GetScaledCapsuleRadius());
+    if (bReset) CameraFollow = {};
+
+    const FRotator Aim = Boom->GetTargetRotation();
+    OutResult.Rotation = (Aim.Quaternion()*Camera->GetRelativeRotation().Quaternion()).Rotator();
+    const FVector NominalPivot = Boom->GetComponentLocation()+Boom->TargetOffset;
+    const FVector Arm = Aim.RotateVector(FVector(-Boom->TargetArmLength,0.,0.)+Boom->SocketOffset);
     const double ProbeRadius = FMath::Max(1.f,Boom->ProbeSize-.5f);
     const auto Probe = FCollisionShape::MakeSphere(ProbeRadius);
-    const FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenCoverCameraReturn),false,this);
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(OrcenCameraFollow),false,this);
     const auto Trace = [&](FVector From, FVector To, FHitResult& Hit)
     {
         return World->SweepSingleByChannel(Hit,From,To,FQuat::Identity,Boom->ProbeChannel,Probe,Query);
     };
     const auto StopBefore = [](FVector From, FVector To, const FHitResult& Hit)
     {
-        // A contact point can round into overlap on the next frame. Stop
-        // just short along the swept segment, especially at a roof corner.
-        const double Time = FMath::Max(0.,double(Hit.Time)-.75/FMath::Max(1.,FVector::Dist(From,To)));
-        return FMath::Lerp(From,To,Time);
+        const double Fraction = FMath::Max(0.,double(Hit.Time)-.75/FMath::Max(1.,FVector::Dist(From,To)));
+        return FMath::Lerp(From,To,Fraction);
     };
-    FVector Pivot = BoomPivot;
-    const FVector Arm = Boom->GetUnfixedCameraPosition()-BoomPivot;
-    const double ArmLength = Arm.Size();
-    FVector Goal = Requested;
-    if (CoverCameraRoof && LowCoverBlend > 0.f && ArmLength > 1.)
+    const auto Clear = [&](FVector Eye)
     {
-        const FBox Roof = CoverCameraRoof->ExpandBy(FVector(ProbeRadius+2.,ProbeRadius+2.,0.));
-        const double Ceiling = Roof.Min.Z-ProbeRadius-2.;
-        if (Roof.IsInsideOrOnXY(Pivot) && Pivot.Z < Roof.Max.Z+ProbeRadius)
-            Pivot.Z = FMath::Min(Pivot.Z,Ceiling);
-        const auto AimArm = [&](double Yaw)
-        {
-            FVector Offset = FQuat(FVector::UpVector,FMath::DegreesToRadians(Yaw)).RotateVector(Arm);
-            if (Offset.Z <= 0. || Pivot.Z > Ceiling) return Offset;
+        return !World->OverlapBlockingTestByChannel(Eye,FQuat::Identity,Boom->ProbeChannel,Probe,Query);
+    };
+    const auto SafeEnd = [&](FVector From, FVector To, FHitResult& Hit)
+    {
+        return Trace(From,To,Hit) ? StopBefore(From,To,Hit) : To;
+    };
 
-            // Limit the arm's rise through the canopy footprint. The view
-            // still follows pitch, but the camera can climb only after the
-            // arm reaches an opening. Pitch alone cannot hit the lintel.
+    FVector Pivot = NominalPivot;
+    const bool bLowRoof = CoverCameraRoof.IsSet() && LowCoverBlend > 0.f;
+    const FBox Roof = bLowRoof ? CoverCameraRoof->ExpandBy(FVector(ProbeRadius+2.,ProbeRadius+2.,0.)) : FBox(ForceInit);
+    const double Ceiling = Roof.Min.Z-ProbeRadius-2.;
+    if (bLowRoof && Roof.IsInsideOrOnXY(Pivot) && Pivot.Z < Roof.Max.Z+ProbeRadius)
+        Pivot.Z = FMath::Min(Pivot.Z,Ceiling);
+    FHitResult Obstruction;
+    // The capsule center is the first fallback if the raised boom pivot
+    // enters a lintel, the wall behind a ladder, or an overhang during a fall.
+    if (Clear(Pawn))
+        Pivot = SafeEnd(Pawn,Pivot,Obstruction);
+    else if (!Clear(Pivot) && !bReset && Clear(CameraFollow.Pivot))
+        Pivot = CameraFollow.Pivot;
+
+    const auto ReachAt = [&](double Shoulder, FHitResult& Hit)
+    {
+        FVector Offset = FQuat(FVector::UpVector,FMath::DegreesToRadians(Shoulder)).RotateVector(Arm);
+        if (bLowRoof && Offset.Z > 0. && Pivot.Z <= Ceiling)
+        {
+            // Keep the lens below the canopy until the arm reaches an opening.
             double Enter = 0., Exit = 1.;
             for (int32 Axis = 0; Axis < 2; ++Axis)
             {
                 if (FMath::IsNearlyZero(Offset[Axis]))
                 {
-                    if (Pivot[Axis] < Roof.Min[Axis] || Pivot[Axis] > Roof.Max[Axis]) return Offset;
+                    if (Pivot[Axis] < Roof.Min[Axis] || Pivot[Axis] > Roof.Max[Axis]) Exit = 0.;
                     continue;
                 }
-                const double Near = (Roof.Min[Axis]-Pivot[Axis])/Offset[Axis];
-                const double Far = (Roof.Max[Axis]-Pivot[Axis])/Offset[Axis];
-                Enter = FMath::Max(Enter,FMath::Min(Near,Far));
-                Exit = FMath::Min(Exit,FMath::Max(Near,Far));
+                const double A = (Roof.Min[Axis]-Pivot[Axis])/Offset[Axis];
+                const double B = (Roof.Max[Axis]-Pivot[Axis])/Offset[Axis];
+                Enter = FMath::Max(Enter,FMath::Min(A,B));
+                Exit = FMath::Min(Exit,FMath::Max(A,B));
             }
             if (Enter <= Exit && Exit > UE_SMALL_NUMBER)
                 Offset.Z = FMath::Min(Offset.Z,(Ceiling-Pivot.Z)/Exit);
-            return Offset;
-        };
-        const auto FollowAt = [&](double Yaw)
-        {
-            const FVector End = Pivot+AimArm(Yaw);
-            FHitResult Wall;
-            return Trace(Pivot,End,Wall) ? StopBefore(Pivot,End,Wall) : End;
-        };
-        Goal = FollowAt(0.);
-        double YawGoal = 0.;
-        // The narrow tunnel is better served by its own centreline. Outside
-        // it, a modest shoulder offset can keep a clear angle past a corner.
-        const auto Size = CoverCameraRoof->GetSize();
-        const double MaxYaw = FMath::Clamp(OutResult.FOV*.5-10.,0.,24.);
-        if (MaxYaw > 0. && FMath::Max(Size.X,Size.Y) < 7.*GetCapsuleComponent()->GetScaledCapsuleRadius() &&
-            FVector::Dist2D(Pivot,Goal) < Arm.Size2D()-4.)
-        {
-            double Best = FVector::Dist2D(Pivot,Goal)-.4*FMath::Abs(CoverArmYaw);
-            for (double Scale : {-1.,-.5,.5,1.})
-            {
-                const double Yaw = MaxYaw*Scale;
-                const double Score = FVector::Dist2D(Pivot,FollowAt(Yaw))-.65*FMath::Abs(Yaw)-.4*FMath::Abs(Yaw-CoverArmYaw);
-                if (Score <= Best) continue;
-                Best = Score;
-                YawGoal = Yaw;
-            }
         }
-        CoverArmYaw = FMath::FInterpConstantTo(CoverArmYaw,YawGoal,Dt,115.);
-        if (!FMath::IsNearlyZero(CoverArmYaw)) Goal = FollowAt(CoverArmYaw);
-
-        // Join the ordinary spring arm as the player leaves cover. Sweep
-        // the blended goal as well, so it cannot cut through the roof.
-        if (LowCoverBlend < 1.f)
-        {
-            FHitResult Wall;
-            Goal = FMath::Lerp(Requested,Goal,double(LowCoverBlend));
-            if (Trace(Pivot,Goal,Wall)) Goal = StopBefore(Pivot,Goal,Wall);
-        }
-    }
-    else CoverArmYaw = 0.;
-
-    const FVector Previous = *PreviousCamera;
-    const double Travel = (760.+GetVelocity().Size2D())*FMath::Clamp(double(Dt),0.,.1);
-    const FVector Desired = Previous+(Goal-Previous).GetClampedToMaxSize(Travel);
-    FVector Next = Goal;
-    if (!World->OverlapBlockingTestByChannel(Previous,FQuat::Identity,Boom->ProbeChannel,Probe,Query))
+        return SafeEnd(Pivot,Pivot+Offset,Hit);
+    };
+    FHitResult NominalHit;
+    const FVector Center = ReachAt(0.,NominalHit);
+    if (NominalHit.bBlockingHit) Obstruction = NominalHit;
+    const double CenterReach = FVector::Dist2D(Pivot,Center);
+    const double MaxShoulder = FMath::Clamp(OutResult.FOV*.5-10.,0.,24.);
+    const bool bRoomForShoulder = !bLowRoof ||
+        FMath::Max(Roof.GetSize().X,Roof.GetSize().Y) < 7.*Capsule->GetScaledCapsuleRadius();
+    const double FrameAngle = OutResult.FOV*.5-4.;
+    const double SocketBearing = FMath::FindDeltaAngleDegrees(Aim.Yaw,(-Arm).Rotation().Yaw);
+    const double LeftShoulder = bLowRoof ? FMath::Clamp(-FrameAngle-SocketBearing+1.,-36.,0.) : -MaxShoulder;
+    const double RightShoulder = bLowRoof ? FMath::Clamp(FrameAngle-SocketBearing-1.,0.,36.) : MaxShoulder;
+    double ShoulderGoal = 0.;
+    if (bRoomForShoulder && MaxShoulder > 0. && CenterReach < Arm.Size2D()-4.)
     {
-        FHitResult Wall;
-        Next = Desired;
-        if (Trace(Previous,Desired,Wall))
+        // Retain the clear bearing through small aim changes at a corner.
+        // Account for the socket's existing bias when using the space
+        // between that bearing and the edge of the frame.
+        const double CarriedShoulder = bLowRoof && !bReset
+            ? FMath::Clamp(CameraFollow.Shoulder+FMath::FindDeltaAngleDegrees(Aim.Yaw,CameraDiagnostics.Aim.Yaw),
+                LeftShoulder,RightShoulder)
+            : CameraFollow.Shoulder;
+        const double Continuity = bLowRoof ? .8 : .4;
+        double Best = CenterReach-Continuity*FMath::Abs(CarriedShoulder);
+        const auto ConsiderShoulder = [&](double Side, double Scale)
         {
-            Next = StopBefore(Previous,Desired,Wall);
-            const double Left = FMath::Max(0.,Travel-FVector::Dist(Previous,Next));
-            const FVector Slide = FVector::VectorPlaneProject(Goal-Next,Wall.Normal).GetClampedToMaxSize(Left);
-            FHitResult Side;
-            if (!Slide.IsNearlyZero() && !Trace(Next,Next+Slide,Side))
-                Next += Slide;
-            else if (FVector::DistSquared(Previous,Next) < 1.)
+            // Ease through the center before considering a different side.
+            if (FMath::IsNearlyZero(Side) || Side*CameraFollow.Shoulder < 0.) return;
+            FHitResult SideHit;
+            const double Reach = FVector::Dist2D(Pivot,ReachAt(Side,SideHit));
+            const double Score = Reach-.65*FMath::Abs(Side)-Continuity*FMath::Abs(Side-CarriedShoulder);
+            // At very close quarters, extra lateral room can uncover the
+            // lens even on a broad wall that limits both shoulders equally.
+            const double LateralRoom = bLowRoof ? 0. :
+                FMath::Max(0.,65.-CenterReach)*FMath::Abs(Scale)*.5;
+            if (Score+LateralRoom <= Best) return;
+            Best = Score+LateralRoom;
+            ShoulderGoal = Side;
+        };
+        if (bLowRoof)
+        {
+            ConsiderShoulder(CarriedShoulder,0.);
+            for (double Scale : {1./6.,2./6.,3./6.,4./6.,5./6.,1.})
             {
-                // If the corner blocks both the destination and a slide,
-                // retreat on the previous arm until there is room to turn.
-                const FVector Retreat = Previous+(PreviousCameraPivot-Previous).GetClampedToMaxSize(Travel);
-                if (!Trace(Previous,Retreat,Side)) Next = Retreat;
+                ConsiderShoulder(LeftShoulder*Scale,Scale);
+                ConsiderShoulder(RightShoulder*Scale,Scale);
+            }
+        }
+        else
+        {
+            for (double Scale : {-1.,-.5,.5,1.}) ConsiderShoulder(MaxShoulder*Scale,Scale);
+        }
+    }
+    // Bound the lateral correction in world space so the same angular
+    // change does not feel sharper when the boom is longer.
+    const double ShoulderSpeed = bLowRoof
+        ? FMath::Min(115.,FMath::RadiansToDegrees(480./FMath::Max(1.,Arm.Size2D()))) : 115.;
+    CameraFollow.Shoulder = bReset ? ShoulderGoal :
+        FMath::FInterpConstantTo(CameraFollow.Shoulder,ShoulderGoal,Step,ShoulderSpeed);
+    FHitResult ShoulderHit;
+    const FVector Goal = FMath::IsNearlyZero(CameraFollow.Shoulder) ? Center : ReachAt(CameraFollow.Shoulder,ShoulderHit);
+    const double Reach = FVector::Dist(Pivot,Goal);
+    double Available = Reach;
+    const double SampleDelta = Time-CameraFollow.Time;
+    if (!bReset && !bLowRoof && SampleDelta > UE_SMALL_NUMBER)
+    {
+        // A ray can graze an edge and lose metres of reach on the next
+        // frame. Start retracting before the edge, using actual view and
+        // pawn motion while leaving the displayed rotation immediate.
+        const FRotator Turn = (Aim-CameraDiagnostics.Aim).GetNormalized();
+        const double YawRate = FMath::Clamp(Turn.Yaw/SampleDelta,-240.,240.);
+        const double PitchRate = FMath::Clamp(Turn.Pitch/SampleDelta,-150.,150.);
+        const FVector PivotRate = ((Pivot-CameraFollow.Pivot)/SampleDelta).GetClampedToMaxSize(900.);
+        if (FMath::Abs(YawRate)>2. || FMath::Abs(PitchRate)>2. || PivotRate.SizeSquared()>100.)
+        {
+            constexpr double PullRate = 740.;
+            for (double Ahead = .045; Ahead*PullRate < Available && Ahead <= .81; Ahead += .045)
+            {
+                FHitResult Edge;
+                const FVector FuturePivot = SafeEnd(Pivot,Pivot+PivotRate*Ahead,Edge);
+                const FRotator FutureAim(Aim.Pitch+PitchRate*Ahead,Aim.Yaw+YawRate*Ahead+CameraFollow.Shoulder,Aim.Roll);
+                const FVector FutureEye = FuturePivot+
+                    FutureAim.RotateVector(FVector(-Boom->TargetArmLength,0.,0.)+Boom->SocketOffset);
+                const FVector ClearEye = SafeEnd(FuturePivot,FutureEye,Edge);
+                Available = FMath::Min(Available,FVector::Dist(FuturePivot,ClearEye)+Ahead*PullRate);
             }
         }
     }
+    const double PullSpeed = 880.;
+    // Keep the lens on the current bearing when moving in ahead of a
+    // predicted edge. Current geometry can still demand an immediate pull.
+    double Distance = !bReset && Available < CameraFollow.Distance
+        ? FMath::Min(Reach,FMath::Max(Available,CameraFollow.Distance-PullSpeed*Step)) : Available;
+    bool bRetracted = NominalHit.bBlockingHit || ShoulderHit.bBlockingHit || Available < Reach-1.;
+    if (!bReset && CameraFollow.bRetracted)
+    {
+        if (Available < CameraFollow.Distance || (bRetracted && Available <= CameraFollow.Distance+2.))
+            CameraFollow.ClearTime = 0.;
+        else
+        {
+            CameraFollow.ClearTime += Step;
+            const double Recovery = CameraFollow.ClearTime >= .06 ? 500.*Step : 0.;
+            Distance = FMath::Min(Available,CameraFollow.Distance+Recovery);
+        }
+        bRetracted |= Distance < Reach-1.;
+    }
+
+    FVector Next = Pivot+(Goal-Pivot).GetClampedToMaxSize(Distance);
+    if (!bReset && Clear(CameraFollow.Eye))
+    {
+        const FVector Previous = CameraFollow.Eye;
+        const double Travel = (760.+GetVelocity().Size())*Step;
+        FHitResult PathHit;
+        // A safe point on the new arm alone does not guarantee a safe
+        // route around the corner from the previous view.
+        const bool bPathBlocked = Trace(Previous,Next,PathHit);
+        const double FrameLimit = FMath::Cos(FMath::DegreesToRadians(FrameAngle));
+        const auto IsLowRoof = [](const FHitResult& Hit)
+        {
+            const auto* Surface = Hit.GetComponent();
+            return Surface && Surface->GetCollisionObjectType() == OrcenCover::LowRoof;
+        };
+        const auto Usable = [&](FVector Eye)
+        {
+            const FVector Bearing = (Pawn-Eye).GetSafeNormal2D();
+            FHitResult Hit;
+            if ((!Bearing.IsNearlyZero() && Bearing.Dot(Aim.Vector().GetSafeNormal2D()) <= FrameLimit) ||
+                !Clear(Eye) || Trace(Previous,Eye,Hit)) return false;
+            if (!Trace(Pivot,Eye,Hit)) return true;
+            // When the boom rises on exiting low cover, the lens can
+            // still slide under the lintel with a clear view of the body.
+            return IsLowRoof(Hit) &&
+                !Trace(Pawn+FVector(0.,0.,OrcenCover::CrouchedEyeOffset),Eye,Hit);
+        };
+        if (bPathBlocked ||
+            (bLowRoof && FVector::DistSquared(Previous,Next) > FMath::Square(Travel)))
+        {
+            if (!Obstruction.bBlockingHit && bPathBlocked) Obstruction = PathHit;
+            const FVector Desired = Previous+(Next-Previous).GetClampedToMaxSize(Travel);
+            FHitResult Wall;
+            FVector Slide = SafeEnd(Previous,Desired,Wall);
+            if (Wall.bBlockingHit)
+            {
+                const double Left = FMath::Max(0.,Travel-FVector::Dist(Previous,Slide));
+                const FVector AlongWall = FVector::VectorPlaneProject(Next-Slide,Wall.Normal).GetClampedToMaxSize(Left);
+                FHitResult SlideHit;
+                Slide = SafeEnd(Slide,Slide+AlongWall,SlideHit);
+                if (FVector::DistSquared(Previous,Slide) < 1.)
+                {
+                    const FVector Retreat = Previous+(CameraFollow.Pivot-Previous).GetClampedToMaxSize(Travel);
+                    Slide = SafeEnd(Previous,Retreat,SlideHit);
+                }
+            }
+            if (Usable(Slide))
+                Next = Slide;
+            else
+            {
+                const FVector Retreat = Previous+(Pivot-Previous).GetClampedToMaxSize(Travel);
+                if (Usable(Retreat)) Next = Retreat;
+                else if (bLowRoof)
+                {
+                    // The descending pivot can lose its sight line around
+                    // a corner before the eye has reached the opening.
+                    // Move away from that obstruction while closing the gap.
+                    FHitResult SightHit;
+                    Next = SafeEnd(Previous,Slide,SightHit);
+                    if (Trace(Pivot,Previous,SightHit))
+                    {
+                        const FVector Away = SightHit.Normal;
+                        const FVector TowardArm = (Desired-Previous).GetSafeNormal();
+                        for (const FVector Direction : {Away+TowardArm, Away})
+                        {
+                            const FVector Around = Previous+Direction.GetSafeNormal()*Travel;
+                            if (!Usable(Around)) continue;
+                            Next = Around;
+                            break;
+                        }
+                    }
+                }
+                else if (IsLowRoof(PathHit) && Usable(Previous)) Next = Previous;
+            }
+            bRetracted = true;
+        }
+        else if (CameraFollow.bRetracted)
+        {
+            // Rejoin the arm smoothly after a collision slide. Allow the
+            // full movement due to the latest aim, plus bounded catch-up.
+            const double Turn = Aim.Quaternion().AngularDistance(CameraDiagnostics.Aim.Quaternion());
+            const double Orbit = Turn*FMath::Max(Distance,CameraFollow.Distance);
+            const double Budget = Orbit+FVector::Dist(Pivot,CameraFollow.Pivot)+900.*Step;
+            if (FVector::DistSquared(Previous,Next) > FMath::Square(Budget))
+            {
+                const FVector Rejoin = Previous+(Next-Previous).GetClampedToMaxSize(Budget);
+                if (Usable(Rejoin))
+                {
+                    Next = Rejoin;
+                    bRetracted = true;
+                }
+            }
+        }
+    }
+
     OutResult.Location = Next;
-    bRestoringCoverCamera = !Next.Equals(Requested,.5);
-    PreviousCamera = Next;
-    PreviousCameraPivot = Pivot;
+    const FVector FromBody = Next-Pawn;
+    const FVector View = OutResult.Rotation.Vector();
+    const double AcrossView = FromBody.X*View.X+FromBody.Y*View.Y;
+    const double LookAhead = FMath::Max(0.,-AcrossView/FMath::Max(.01,View.SizeSquared2D()));
+    const FVector AcrossBody = FromBody+View*LookAhead;
+    // Fade only when the nearby character occupies the center of the view.
+    const double BodyClearance = FMath::Max(AcrossBody.Size2D()*.8,
+        FMath::Max(0.,FMath::Abs(AcrossBody.Z)-Capsule->GetScaledCapsuleHalfHeight()*.65));
+    const float Opacity = float(FMath::Max(FMath::SmoothStep(38.,69.,FromBody.Size2D()),
+        FMath::SmoothStep(16.,34.,BodyClearance)));
+    if (Visuals) Visuals->SetCameraProximity(Opacity);
+
+    CameraFollow.Eye = Next;
+    CameraFollow.Pivot = Pivot;
+    CameraFollow.Pawn = Pawn;
+    CameraFollow.Time = Time;
+    CameraFollow.Distance = FVector::Dist(Pivot,Next);
+    CameraFollow.bRetracted = bRetracted;
+    if (!bRetracted) CameraFollow.ClearTime = 0.;
+
+    CameraDiagnostics.GameTime = Time;
+    CameraDiagnostics.IntendedPosition = NominalPivot+Arm;
+    CameraDiagnostics.ActualPosition = Next;
+    CameraDiagnostics.IntendedDistance = Boom->TargetArmLength;
+    CameraDiagnostics.ActualDistance = (Pivot-Next).Dot(Aim.Vector());
+    CameraDiagnostics.Offset = Aim.UnrotateVector(Next-NominalPivot);
+    CameraDiagnostics.Offset.X += CameraDiagnostics.ActualDistance;
+    CameraDiagnostics.Offset.Y -= Boom->SocketOffset.Y;
+    CameraDiagnostics.Aim = Aim;
+    CameraDiagnostics.Rendered = OutResult.Rotation;
+    CameraDiagnostics.BlockingHit = Obstruction;
+    CameraDiagnostics.Fade = 1.f-Opacity;
 }
 
 void AOrcenFighter::MoveAndLook(float Dt)
@@ -847,6 +1029,8 @@ void AOrcenFighter::Tick(float Dt)
     if (bRunBodyTest && !Kind && IsPlayerControlled()) RunBodyTest();
     static const bool bRunCameraTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenCameraTest"));
     if (bRunCameraTest && !Kind && IsPlayerControlled()) RunCameraTest();
+    static const bool bRunOrbitTest = FParse::Param(FCommandLine::Get(), TEXT("OrcenOrbitTest"));
+    if (bRunOrbitTest && !Kind && IsPlayerControlled()) RunOrbitTest(Dt);
 #endif
     if (!Kind && IsPlayerControlled()) OrcenRecorder::Sample(GetWorld(), MoveDirection);
     if (!IsAlive()) return;
