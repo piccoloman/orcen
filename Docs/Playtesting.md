@@ -86,6 +86,8 @@ Step diagonally back and left from spawn to find the brass ladder. Two amber lig
 
 **Let the collaborator see the takedown.** On a fresh run, climb quietly behind Sentry II as in step 2. Follow while crouched and attack when **Silent kill** appears just south of the upper landing. **COLLABORATOR** watches the patrol from the back edge of the gallery and may seek a guard if the shout goes unanswered.
 
+**Attack from the top grip.** Climb quietly to the last hold at 68%. A defender standing close enough can block the exit. If they’re facing away and unaware, release movement and press **RB** or **Left mouse** for **Silent kill**. **Ambush** means they have enough health to survive. A hit can break your hold on the target. After recovery, climb out or back down. Watch the courtyard as well as the landing. Crouching quiets the climb but still leaves you visible from below.
+
 **Contest the rungs.** Try entering from each end when another climber is partway across. Hold a rung and keep your aim still as a guard joins or leaves. The wider framing stays steady. **Entry blocked** means there’s no room for the first grip. A crowded far exit still allows entry. If **Blocked** on the ladder, reverse or fight. Hold the left stick up or down, or hold **W** or **S**, as you attack to strike in that direction. With movement released, the attack targets the nearest opponent in reach. Landing a hit gives you away to that guard. Between attacks, a blow briefly stuns a climber and a bolt can knock a lone climber off.
 
 **Watch guards meet.** Draw guards toward opposite ends and watch which climber yields. When allies meet on the ladder, the one who can clear it sooner should back toward their landing so the other can pass. Guards approaching a busy ladder may take the stairs if that route is quicker.
@@ -110,15 +112,27 @@ Step diagonally back and left from spawn to find the brass ladder. Two amber lig
 
 **Test a witness.** Find **WITNESS** behind the caster and north of the center aisle. Try the [caster takedown](#gallery) or let them see both you and someone you strike. On a fresh run, attack the witness and watch them flee. A stray caster bolt can also make them flee. They report attacks they attribute to you.
 
+**Chase a runner.** Land a nonlethal hit on a witness or either collaborator with open ground behind them. Walk after them and watch the gap widen. At default speeds a fresh runner moves at 5.4 m/s, between your walk at 4.5 m/s and sprint at 7.2 m/s. Sprint to get close enough for a moving strike. Watch their facing as you alternate between walking, stopping and crouching. Brief pauses should leave them running forward. A silent kill stays unavailable during flight.
+
+**Watch for exhaustion.** With debug overlays on, a thin blue bar under an enemy’s health shows remaining stamina. It turns amber during exhaustion. Recognition and combat cues take priority in that space. Keep pace with a runner for five seconds and watch their speed drop to about 3.83 m/s. At default settings they recover enough to run again in one second. Guards and priests use the same rules whenever they exceed your walking speed.
+
+**Lose the runner.** Stay quiet and out of view for four seconds. The runner should slow to a stop and turn toward the last place they saw or heard you. If you’re still in sight or they hear you during that turn, they run again. Try the same thing behind cover and wait for them to leave.
+
 **Compare a quiet pass with noisy pursuit.** Walk behind a neutral civilian and watch them carry on. After a witness flees or a collaborator sets out for help, try following close behind at a run. They can hear you and keep moving, with any new shout tied to a sighting or attack. Break contact and come back quietly if you want another chance at a rear takedown.
 
 **Follow a collaborator’s report.** Find **COLLABORATOR** on the upper gallery just south of the west ladder. Try the [Sentry II takedown](#ladder) and listen for the shout. Stay in view briefly, then break sight and come back into view without attacking again. Listen for a fresh shout when they see you return. If no guard acknowledges the shout, watch the collaborator check guard posts and patrol endpoints again. During a search, a nearby guard can ask them to relay a recent sighting, even from a quiet pass. They return to their own post after reporting.
 
-The criminal, bystander and collaborator are optional encounters. Victory still depends on defeating the guards and priest.
+**Get spotted without attacking.** Take the straight red stairs on the right to the upper gallery. Look for the orange **SUSPICIOUS COLLABORATOR** watching the landing. They can see down the flight before you reach the first step. Watch the upper-right debug bar as you approach, then retreat out of view to clear it. Stay visible for the full [patrol recognition time](#detection) to trigger a shout. If nobody answers, they set off to find a guard. Once they know you, they can shout again as soon as you reappear after a break in sight.
+
+**Try circling after the shout.** When a guard answers, crouch-walk around the suspicious collaborator on the open gallery. They should turn to keep you in view without chasing you. Watch for **SPOTTED** and check that **Silent kill** stays unavailable on that collaborator. Break sight behind cover, wait for their attention to fade, then approach quietly from behind for another chance.
+
+The criminal, witness and both collaborators are optional encounters. Victory still depends on defeating the guards and priest.
 
 ## Detection
 
-The gold bar under a guard’s health tracks recognition. Range includes height differences. The cone angle measures how far to either side of the guard’s facing you are. In overlapping cones, only the fastest rate applies. Progress carries across cones while you stay visible. Break sight to reset it before the guard recognizes you.
+The gold bar under a guard’s or suspicious collaborator’s health tracks recognition. With debug overlays on, the upper right shows each observer’s name, bar and percentage even when their overhead marker is offscreen. Press **F3** to toggle overlays. Watch **SUSPECTED** change to **SPOTTED** when they recognize you.
+
+Range includes height differences. The table gives the full angle, so the close cone reaches 90° to each side. On a ladder you can be less than 1.5 m away horizontally and still be too far below the guard for that cone. In overlapping cones, only the fastest rate applies. Progress carries across cones while you stay visible. Break sight to reset it before the guard recognizes you.
 
 | Sight cone | Range | Full angle | Recognition rate |
 | --- | ---: | ---: | ---: |

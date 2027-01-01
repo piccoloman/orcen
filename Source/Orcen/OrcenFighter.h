@@ -105,7 +105,7 @@ enum class EOrcenTraversal : uint8
     None, Mantle, LadderUp, LadderDown, Vault
 };
 
-enum class EOrcenBystander : uint8 { None, Criminal, Witness, Collaborator };
+enum class EOrcenBystander : uint8 { None, Criminal, Witness, Collaborator, SuspiciousCollaborator };
 
 struct FOrcenClimb
 {
@@ -165,6 +165,8 @@ public:
     bool CanHitOnLadder(const AOrcenFighter* Other) const;
     AOrcenFighter* LadderTarget() const;
     bool IsLadderAttacking() const { return IsOnLadder() && LadderAttackSign != 0; }
+    bool IsLadderTakedown() const { return IsLadderAttacking() && LadderTakedownDuration > 0.f; }
+    const AOrcenFighter* LadderTakedownTarget() const { return IsLadderTakedown() ? LadderVictim.Get() : nullptr; }
     float LadderAttackProgress() const;
     float LadderImpactFraction() const;
     int32 LadderAttackDirection() const { return IsLadderAttacking() ? LadderAttackSign : 0; }
@@ -179,9 +181,14 @@ public:
     int32 Kind = 0;
     EOrcenBystander Bystander = EOrcenBystander::None;
     bool IsBystander() const { return Bystander != EOrcenBystander::None; }
+    bool IsCollaborator() const
+    {
+        return Bystander == EOrcenBystander::Collaborator || Bystander == EOrcenBystander::SuspiciousCollaborator;
+    }
+    bool CanReportViolence() const { return Bystander == EOrcenBystander::Witness || IsCollaborator(); }
     bool IsGuard() const { return Kind && !IsBystander(); }
     int32 RosterKind() const { return IsBystander() ? int32(Bystander) + 5 : Kind; }
-    bool IsBystanderFleeing() const { return BystanderState.FleeTime > 0.f; }
+    bool IsBystanderFleeing() const { return BystanderState.FleeTime > 0.f || BystanderState.bCheckingEscape; }
     bool IsBystanderSeekingHelp() const { return BystanderState.bSeekingHelp; }
     bool IsBystanderRetaliating() const { return BystanderState.bRetaliating; }
     void BystanderWitness(AOrcenFighter* Attacker, const AOrcenFighter* Victim);
@@ -206,6 +213,7 @@ public:
     bool IsCalling() const { return CallCue > 0.f; }
     int32 ReportSourceId() const { return ChaseCall.SourceId; }
     float DetectionProgress() const { return Awareness; }
+    bool IsRecognizingPlayer() const { return Awareness > 0.f && Awareness < 1.f && !bHasContact; }
     bool bFanningOut = false;
     bool bScanning = false;
     bool bInspecting = false;
@@ -341,6 +349,7 @@ private:
     bool NeedsLowTakedown(const AOrcenFighter* Target) const;
     bool HasTakedownPath(const AOrcenFighter* Target, bool bLow) const;
     void GrabForTakedown(AOrcenFighter* Target);
+    void ResolveTakedown(AOrcenFighter* Target);
     float LadderPhase = 0.f, LadderMotion = 0.f;
     TOptional<int32> LadderNoise;
     FVector LadderNoisePoint = FVector::ZeroVector;
@@ -357,7 +366,7 @@ private:
     void FinishLadderClimb();
     static constexpr double LadderStrikeReach = 205.;
     TWeakObjectPtr<AOrcenFighter> LadderVictim;
-    float LadderAttackTime = 0.f, LadderStaggerRemaining = 0.f;
+    float LadderAttackTime = 0.f, LadderStaggerRemaining = 0.f, LadderTakedownDuration = 0.f;
     int32 LadderAttackSign = 0;
     bool ShouldClearLadder() const;
     void BeginLadderAttack();
@@ -393,6 +402,7 @@ private:
         bool HeardMovement() const { return bFootsteps || bLadderNoise; }
     };
     FPlayerPerception SensePlayer(const AOrcenFighter* Player) const;
+    bool UpdateRecognition(float Dt, const AOrcenFighter* Player, const FPlayerPerception& Perception, bool bUnfocusedSearch = false);
     bool KnowsPlayerThreat() const { return bRecognizedPlayer || bKnowsPlayerThreat; }
     TOptional<FVector> NearbyThreatSound(const FPlayerPerception& Perception) const;
     void UpdateThreatAwareness(float Dt, const FPlayerPerception& Perception, bool bAllowVisualRefresh = true);
@@ -409,7 +419,7 @@ private:
     float PassageSpeed = 0.f;
     float PassageRefresh = 0.f;
     bool bLadderAllowed = true;
-    bool GalleryRoute(FVector& Goal, float& Speed, bool& bTurn, float Dt);
+    bool GalleryRoute(FVector& Goal, float& Speed, float Dt);
     float NextClimbCheck = 0.f;
     FRotator HomeFacing = FRotator::ZeroRotator;
     static constexpr float PatrolSpeed = 102.f, PatrolDelay = 1.5f;
@@ -418,11 +428,12 @@ private:
     struct FBystanderState
     {
         TOptional<FVector> FleeGoal, HelpGoal, RetaliationPoint;
-        TWeakObjectPtr<AOrcenFighter> ViolentAttacker;
+        TWeakObjectPtr<AOrcenFighter> ReportedPlayer;
         FVector Danger = FVector::ZeroVector;
         TArray<FVector,TInlineAllocator<8>> UncheckedPosts;
-        float FleeTime = 0.f, HelpTime = 0.f, AttackerUnseenFor = 0.f;
-        bool bRetaliating = false, bSeekingHelp = false;
+        float FleeTime = 0.f, FleeReview = 0.f, HelpTime = 0.f, UnseenFor = 0.f;
+        bool bCheckingEscape = false;
+        bool bAttackedByPlayer = false, bRetaliating = false, bSeekingHelp = false;
     } BystanderState;
     static constexpr double BystanderReportLifetime = 12.;
     double BystanderReportTime = -1.;
@@ -432,7 +443,8 @@ private:
     void NotifyBystandersOfViolence(AOrcenFighter* Player) const;
     bool SeesViolence(const AOrcenFighter* Player, const AOrcenFighter* Victim) const;
     void BeginBystanderFlight(const AOrcenFighter& Attacker);
-    TOptional<FVector> BystanderEscapeGoal(FVector Danger) const;
+    TOptional<FVector> BystanderEscapeGoal(FVector Danger, float Speed) const;
+    void FleeBystanderThreat(float Dt);
     void SeekBystanderHelp(float Dt);
     FOrcenPriest Priest;
     void BeginRally();
@@ -443,7 +455,7 @@ private:
     void UpdatePriest(float Dt, AOrcenFighter* Player, bool bUnconfirmedSight);
     bool ShelterAtLadder(const AOrcenFighter& Guard, float Dt, bool bTurn);
     void FollowProtector(AOrcenFighter& Guard, float Dt, bool bTurn);
-    void SeekGuardPost(float Dt, bool bTurn);
+    void SeekGuardPost(float Dt);
     double PostDistance(FVector Goal, float Speed) const;
     AOrcenFighter* HealNearby(float Dt);
     void StopHealing();
@@ -556,6 +568,8 @@ private:
     void RunCameraTest();
     void RunOrbitTest(float Dt);
     float BoltTime = 0.f, BoltDamage = 0.f;
+    FVector CastingPosition = FVector::ZeroVector;
+    float RepositionLeft = 0.f;
     FVector BoltVelocity = FVector::ZeroVector, BoltLocation = FVector::ZeroVector;
     double BoltPitch = 0., BoltOffset = 65., BoltAimDistance = 0.;
 
@@ -564,6 +578,8 @@ private:
     void SyncStaminaCapacity();
     void SpendStamina(float Amount);
     void UpdateSprint(float Dt, bool bRequested);
+    void UpdateAIStamina(float Dt);
+    float GroundSpeed(float Speed) const;
     FVector ReadMovement(APlayerController* PC) const;
     void ToggleCrouch();
     void SetCrouchedStance(bool bCrouched);
@@ -598,7 +614,7 @@ private:
     void Alert(AOrcenFighter* Player);
     void Investigate(FVector Point);
     void UpdateEnemy(float Dt, AOrcenFighter* Player);
-    void GoTowards(FVector Goal, float Dt, float Speed, bool bTurn = true);
+    void GoTowards(FVector Goal, float Dt, float Speed);
     void StepMagic(float Dt);
     void DebugRender() const;
     void RunCombatTest();

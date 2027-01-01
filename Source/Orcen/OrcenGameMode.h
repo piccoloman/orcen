@@ -29,7 +29,7 @@ public:
     virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
     virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
     virtual void BeginPlay() override;
-    static constexpr int32 MaxRosterKind = 8;
+    static constexpr int32 MaxRosterKind = 9;
     static const TCHAR* KindName(int32 Kind);
     void RegisterEnemy(AOrcenFighter& Enemy);
     const TMap<int32,FString>& GuardNames() const { return Names; }

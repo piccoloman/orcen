@@ -19,7 +19,7 @@ verify_game() {
     local log="$folder/Saved/$test.log"
     local seconds=60
     local encounter="Abbey courtyard"
-    if [[ "$test" == Gallery || "$test" == Search || "$test" == Priest || "$test" == Stair || "$test" == Traversal ]]; then seconds=100; fi
+    if [[ "$test" == Gallery || "$test" == Search || "$test" == Priest || "$test" == Stair || "$test" == Traversal || "$test" == Ladder ]]; then seconds=100; fi
     local args=(-benchmark -fps=60 "-benchmarkseconds=$seconds" "-Orcen${test}Test")
     # Most abbey fixtures rely on the original guard IDs and patrol routes.
     case "$test" in

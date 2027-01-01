@@ -123,7 +123,7 @@ void AOrcenFighter::ForgetGuardPosts(AOrcenFighter* Guard)
     if (SeekingGuards()) Priest.Goal = Home;
 }
 
-void AOrcenFighter::SeekGuardPost(float Dt, bool bTurn)
+void AOrcenFighter::SeekGuardPost(float Dt)
 {
     const float Speed = OrcenTuning().Enemies[4].PursuitSpeed;
     const FVector Pos = GetActorLocation();
@@ -161,7 +161,7 @@ void AOrcenFighter::SeekGuardPost(float Dt, bool bTurn)
         Priest.PostTime = 5.f + 2.f * Shortest / FMath::Max(1.f,Speed);
         OrcenRecorder::Event(TEXT("priest_post"), *this);
     }
-    GoTowards(Priest.Goal, Dt, Speed,bTurn);
+    GoTowards(Priest.Goal, Dt, Speed);
 }
 
 namespace
@@ -233,7 +233,7 @@ bool AOrcenFighter::ShelterAtLadder(const AOrcenFighter& Guard, float Dt, bool b
     Priest.GuardSample = Ally;
     Priest.Goal = Goal;
     const double Gap = FVector::Dist(Pos,Goal);
-    if (Gap>25.) GoTowards(Goal,Dt,FMath::Min<double>(OrcenTuning().Enemies[4].PursuitSpeed,FMath::Max(130.,Gap*2.)),bTurn);
+    if (Gap>25.) GoTowards(Goal,Dt,FMath::Min<double>(OrcenTuning().Enemies[4].PursuitSpeed,FMath::Max(130.,Gap*2.)));
     else if (bTurn) Face(Mount-Pos,Dt);
     return true;
 }
@@ -257,7 +257,7 @@ void AOrcenFighter::FollowProtector(AOrcenFighter& Guard, float Dt, bool bTurn)
         Priest.SampleTime = TravelSampleTime;
         Priest.GuardSample = Anchor;
         if (FVector::Dist(Pos,Priest.Goal) > 35.)
-            GoTowards(Priest.Goal,Dt,OrcenTuning().Enemies[4].PursuitSpeed,bTurn);
+            GoTowards(Priest.Goal,Dt,OrcenTuning().Enemies[4].PursuitSpeed);
         else if (bTurn) Face(Anchor-Pos,Dt);
         return;
     }
@@ -317,7 +317,7 @@ void AOrcenFighter::FollowProtector(AOrcenFighter& Guard, float Dt, bool bTurn)
         FMath::Clamp(Remaining*2., 90., 220.);
     const double Limit = OrcenTuning().Enemies[4].PursuitSpeed;
     const double Speed = FMath::Lerp(FMath::Min(Nearby,Limit),Limit,FMath::SmoothStep(350.,700.,Distance));
-    GoTowards(Priest.Goal,Dt,Speed,bTurn);
+    GoTowards(Priest.Goal,Dt,Speed);
 }
 
 void AOrcenFighter::UpdatePriest(float Dt, AOrcenFighter* Player, bool bUnconfirmedSight)
@@ -407,11 +407,11 @@ void AOrcenFighter::UpdatePriest(float Dt, AOrcenFighter* Player, bool bUnconfir
     if (Action != EOrcenAction::Idle || IsListening()) return;
     const bool bTurn = !bWatchGlimpse;
     const FVector LookAt = bUnconfirmedSight ? Player->GetActorLocation() : Glimpse.Goal;
-    // Keep the escort or support route. Looking toward a glimpse gets
-    // the same turn budget that the movement heading would otherwise use.
+    // While standing guard, turn toward a glimpse between escort moves.
     ON_SCOPE_EXIT
     {
-        if (bWatchGlimpse && Action == EOrcenAction::Idle) Face(LookAt-Pos,Dt);
+        if (bWatchGlimpse && Action == EOrcenAction::Idle && GetPendingMovementInputVector().IsNearlyZero())
+            Face(LookAt-Pos,Dt);
     };
 
     const float Speed = OrcenTuning().Enemies[4].PursuitSpeed;
@@ -426,19 +426,19 @@ void AOrcenFighter::UpdatePriest(float Dt, AOrcenFighter* Player, bool bUnconfir
             FVector::Dist(Best->GetActorLocation(),Mount)<350. ||
             FVector::Dist(Best->GetActorLocation(),Far)<350.) && ShelterAtLadder(*Best,Dt,bTurn)) return;
     }
-    if (SeekingGuards()) return SeekGuardPost(Dt,bTurn);
+    if (SeekingGuards()) return SeekGuardPost(Dt);
     if (Best) return FollowProtector(*Best,Dt,bTurn);
     if (Patient)
     {
         Priest.Goal = Patient->GetActorLocation();
         if (GetDistanceTo(Patient)>OrcenTuning().PriestHealRange)
-            GoTowards(Priest.Goal,Dt,Speed,bTurn);
+            GoTowards(Priest.Goal,Dt,Speed);
         else if (bTurn) Face(Priest.Goal-Pos,Dt);
     }
     else
     {
         Priest.Goal = Home;
-        if (FVector::Dist(Pos,Home)>40.) GoTowards(Home,Dt,210.f,bTurn);
+        if (FVector::Dist(Pos,Home)>40.) GoTowards(Home,Dt,210.f);
         else if (bTurn) Face(bHasContact ? LastKnown-Pos : HomeFacing.Vector(),Dt);
     }
 }

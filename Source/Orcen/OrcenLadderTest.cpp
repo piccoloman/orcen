@@ -4,6 +4,7 @@
 #include "OrcenArena.h"
 #include "OrcenRecorder.h"
 #include "Components/BoxComponent.h"
+#include "Components/PoseableMeshComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -167,8 +168,11 @@ void AOrcenFighter::RunLadderTest()
     };
     if (Trial >= 5)
     {
-        enum class EOccupancy { Setup, MountPlayer, HoldPlayer, EnterBelow, AttackBoth, SendSecond, Yield };
+        enum class EOccupancy { Setup, MountPlayer, HoldPlayer, EnterBelow, AttackBoth, SendSecond, Yield,
+            Sneak, Grab, ClearExit };
         static EOccupancy Phase = EOccupancy::Setup;
+        enum class EAmbush { Interrupt, Survive, Kill, Complete };
+        static EAmbush Ambush = EAmbush::Interrupt;
         static AOrcenFighter* Above = nullptr;
         static AOrcenFighter* Below = nullptr;
         static bool bHitFromAbove = false, bHitFromBelow = false, bYielded = false, bLeft = false;
@@ -238,6 +242,12 @@ void AOrcenFighter::RunLadderTest()
                 Place(*this,LadderFoot(),LookWest);
                 PC->SetControlRotation(LookWest);
                 HP = MaxHP;
+                if (Ambush != EAmbush::Complete)
+                {
+                    Place(*Above,LadderTop(),LookWest);
+                    Above->InitializeEnemy(Ambush==EAmbush::Survive ? 3 : 1,FVector::ZeroVector);
+                    SetCrouchedStance(true);
+                }
                 Phase = EOccupancy::MountPlayer;
             }
             else
@@ -258,7 +268,87 @@ void AOrcenFighter::RunLadderTest()
             if (Now-Since<.15) return;
             if (AvailableTraversal()!=EOrcenTraversal::LadderUp) return EndOccupancy(false,TEXT("player could not grip the ladder"));
             Tap(EKeys::Gamepad_FaceButton_Bottom);
-            Phase = EOccupancy::HoldPlayer;
+            Phase = Ambush==EAmbush::Complete ? EOccupancy::HoldPlayer : EOccupancy::Sneak;
+            return;
+        }
+        if (Phase == EOccupancy::Sneak)
+        {
+            Think(*Above);
+            if (Above->bAlerted || Above->Awareness>0.f || !bCrouchedStance)
+                return EndOccupancy(false,TEXT("quiet climb alerted a guard facing away"));
+            Drive(1.f);
+            if (!LadderBlocked())
+            {
+                if (P<LadderUpperGrip && GetStealthTarget())
+                    return EndOccupancy(false,TEXT("offered a grab before reaching the final grip"));
+                return;
+            }
+            Drive(0.f);
+            Above->SetActorRotation(FRotator::ZeroRotator);
+            if (GetStealthTarget() || LadderTarget()!=Above)
+                return EndOccupancy(false,TEXT("a facing defender should only offer an ordinary strike"));
+            Above->SetActorRotation(LookWest);
+            Above->ThreatAwarenessLeft = ThreatAwarenessDuration;
+            if (GetStealthTarget()) return EndOccupancy(false,TEXT("recent danger allowed a ladder ambush"));
+            Above->ThreatAwarenessLeft = 0.f;
+            if (GetStealthTarget()!=Above) return EndOccupancy(false,TEXT("no rear takedown from the upper grip"));
+            Tap(EKeys::Gamepad_RightShoulder);
+            Phase = EOccupancy::Grab;
+            Since = Now;
+            return;
+        }
+        if (Phase == EOccupancy::Grab)
+        {
+            Drive(0.f);
+            if (!IsOnLadder() || P!=LadderUpperGrip || Overlap(*this,*Above) ||
+                (Above->bRecognizedPlayer && Ambush!=EAmbush::Survive))
+                return EndOccupancy(false,TEXT("ladder grab moved off the grip or gave the victim a sighting"));
+            if (Now-Since<.1) return;
+            if (IsLadderTakedown())
+            {
+                if (LadderAttackProgress()<TakedownImpactFraction && (!Above->IsHeld() || Above->HP!=Above->MaxHP))
+                    return EndOccupancy(false,TEXT("ladder grab missed the hold or dealt early damage"));
+                if (Ambush==EAmbush::Interrupt)
+                {
+                    ReceiveHit(Below,1.f);
+                    if (IsLadderAttacking() || Above->IsHeld() || HeldTarget.IsValid() ||
+                        Above->HP!=Above->MaxHP || !Above->bRecognizedPlayer)
+                        return EndOccupancy(false,TEXT("interrupting the grab did not free and alert the victim"));
+                    Ambush = EAmbush::Survive;
+                    Phase = EOccupancy::Setup;
+                    return;
+                }
+                if (LadderAttackProgress()>=TakedownImpactFraction && LadderAttackProgress()<TakedownImpactFraction+.03f)
+                {
+                    auto* Body = FindComponentByClass<UPoseableMeshComponent>();
+                    const FVector Left = Body->GetSocketLocation(TEXT("hand_l"));
+                    const FVector Right = Body->GetSocketLocation(TEXT("hand_r"));
+                    if (FMath::Abs(Left.Z-DeckZ)>18. || FVector::Dist2D(Right,Above->GetActorLocation())>52.)
+                        return EndOccupancy(false,TEXT("support hand left the bar or knife hand missed the defender"));
+                }
+                return;
+            }
+            if (Ambush==EAmbush::Survive)
+            {
+                if (!Above->IsAlive() || !Above->bSurvivedTakedown || !Above->bRecognizedPlayer ||
+                    Above->HP!=Above->MaxHP-OrcenTuning().TakedownDamage || Above->IsHeld())
+                    return EndOccupancy(false,TEXT("a heavy should survive one takedown and identify the climber"));
+                Ambush = EAmbush::Kill;
+                Phase = EOccupancy::Setup;
+                return;
+            }
+            if (Above->IsAlive() || Now-Since<OrcenTuning().TakedownDuration-Dt)
+                return EndOccupancy(false,TEXT("silent ladder takedown failed or skipped recovery"));
+            Phase = EOccupancy::ClearExit;
+        }
+        if (Phase == EOccupancy::ClearExit)
+        {
+            if (IsOnLadder()) { Drive(1.f); return; }
+            if (!Pos.Equals(LadderTop(),3.) || !bCrouchedStance)
+                return EndOccupancy(false,TEXT("could not climb through the cleared exit quietly"));
+            UE_LOG(LogTemp,Display,TEXT("ORCEN_LADDER_TEST ok quiet ascent, paired rear takedown and crouched exit"));
+            Ambush = EAmbush::Complete;
+            Phase = EOccupancy::Setup;
             return;
         }
         if (Phase == EOccupancy::HoldPlayer)
@@ -400,7 +490,8 @@ void AOrcenFighter::RunLadderTest()
             SetActorLocationAndRotation({-1838.,LadderY,GalleryStandOffset},FRotator(0.,180.,0.));
             Guard->SetActorLocation({-1919.,LadderY,GalleryStandOffset});
             if (CanClimb() || !LadderBusy()) return Finish(false,TEXT("expected occupied near grip"));
-            Guard->SetActorLocation({-2045.,-210.,DeckZ+GalleryStandOffset});
+            // Face the climb so the bolt trial exercises a normal cut.
+            Guard->SetActorLocationAndRotation({-2045.,-210.,DeckZ+GalleryStandOffset},FRotator::ZeroRotator);
             const FRotator Facing(0.,-157.05,0.);
             SetActorLocationAndRotation({-1921.,-171.878,GalleryStandOffset},Facing);
             PC->SetControlRotation(Facing);

@@ -17,6 +17,8 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Keep aim under player control.** Preserve a free camera and directional fighting without lock-on. Let the player look all the way around, including while climbing, holding a rung, and getting on or off a ladder. Let them control pitch through a vault, within the normal pitch limits. When a tap rolls and a hold sprints, releasing a sprint must never trigger an unwanted roll.
 
+**Face the direction of travel.** The player and everyone else turn toward the direction they walk or run. Stop to watch a threat that lies behind the route. Keep the camera free to look around.
+
 **Ease the camera back into clear space.** Base framing on the player’s movement, stance and surroundings. Lower the view in low cover and widen it on ladders where space permits. Pull in as soon as collision requires it, then ease back toward the intended view when space opens. Keep aim responsive through each adjustment.
 
 **Let positioning change what an attack does.** Use the familiar attack input for a cut, a counter or a rear takedown. Let a short, interruptible step close the last gap to a takedown or climb so players can judge an opening without lining up exactly.
@@ -32,6 +34,8 @@ The player is an undead monster. The resistance leader is a necromancer who need
 **Make getting clear a deliberate choice.** Walking away should rarely be enough to escape a close swing. A well-timed sprint can carry the player out of reach if there’s room. A roll offers protection through the visible dodge, tapering as the player comes out of it.
 
 **Share the cost of defense.** Sprinting, rolling and parrying draw on the same stamina. Walking and ordinary attacks restore stamina. A knife swing started from a sprint spends stamina at the sprint rate through windup, strike and recovery, even after the player releases sprint. Repeating a parry and dodge sequence should cost more than the player can recover during it. Exhaustion slows grounded movement and blocks sprinting until the player recovers enough stamina.
+
+**Make running cost stamina for everyone.** Enemies spend stamina when moving faster than the player’s usual walk, whether fleeing, rallying or pursuing. Use actual ground speed so waiting at a blocked path lets them recover. Exhaustion slows them below a walk until they regain enough stamina to run again.
 
 **Require a fresh parry for each blow.** Allow a small turn toward the threat. A tap gives the full opening window. Holding spends stamina to extend it until release, exhaustion or success. A successful parry opens a counter against that attacker. After a rapid chain of successes, briefly limit parrying while leaving other responses available.
 
@@ -51,9 +55,11 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Make recognition personal.** Give the player time to break a guard’s first clear view. Searchers recognize the player faster than patrols. A guard who survives a direct knife hit immediately identifies the player. Other guards still rely on their own senses and calls. Seeing the player land a killing blow also makes recognition immediate, even for a silent kill. During a search, a clear standard or close view immediately reacquires a known player. A long-only or peripheral-only view still needs the usual search buildup and can prompt a glimpse investigation if it ends early. Use ordinary pursuit tracking once the sighting is confirmed.
 
+**Make recognition visible from below.** A guard or suspicious collaborator above the player can see down a flight of stairs while their overhead marker is outside the camera view. Show the same recognition progress in a fixed debug bar with the observer’s name. Count an unfinished sighting as suspicion and a confirmed view as spotted, even while a collaborator is still trying to reach a guard.
+
 **Give nearby and distant sights different weight.** Keep long sight narrow. Use standard, peripheral and close cones for the wider views. Measure distance in three dimensions and check facing horizontally. Apply the fastest rate among the cones that can see the player. Keep recognition progress when the player crosses between cones in continuous view. An idle guard can turn toward a visible peripheral glimpse to get a focused look and reports it once confirmed. Cover still blocks sight, and a partial view takes longer to identify.
 
-**Keep movement clues private.** Apply the same rules for sight and sound across roles. Walls muffle footsteps while shouts carry through them. A guard can turn toward a close step after recovering or check a ladder exit after hearing a reversal. Footsteps can warn a listener about nearby danger. Reports pass on confirmed sightings.
+**Keep movement clues private.** Apply the same rules for sight and sound across roles. A blocked route alone gives a guard no reason to turn toward an unseen player. Walls muffle footsteps while shouts carry through them. A guard can turn toward a close step after recovering or check a ladder exit after hearing a reversal. Footsteps can warn a listener about nearby danger. Reports pass on confirmed sightings.
 
 **Let reports go stale.** Witnesses keep calling out sightings as the chase moves, including to guards who come within earshot. Listeners take time to react and follow the position and direction the witness saw. Favor personal sight and reject outdated reports so changing course behind cover can fool pursuers.
 
@@ -85,7 +91,7 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Distinguish silence from confirmed death.** If nobody answers, set aside the posts within earshot long enough for a patrol to return. A distant end of the same patrol may still be worth checking. Once the priest sees a guard dead, stop looking for that guard anywhere on their route. Others assigned to the same place may still be there.
 
-**Seek stable protection.** In combat, keep the strongest available protector between the priest and the known threat. During a search, trail the leader when possible. Follow the guard’s travel so a stationary scan doesn’t send the priest running in circles. The priest uses the same sight cones, can glance toward a glimpse while keeping cover with their guard, and reports only after confirming the sighting. Add the ground the priest actually sees to the escorted party’s coverage. Assign sectors and scale the search area by the guards available to sweep independently.
+**Seek stable protection.** In combat, keep the strongest available protector between the priest and the known threat. During a search, trail the leader when possible. Follow the guard’s travel so a stationary scan doesn’t send the priest running in circles. The priest uses the same sight cones, can turn toward a glimpse while stationary, and reports only after confirming the sighting. Add the ground the priest actually sees to the escorted party’s coverage. Assign sectors and scale the search area by the guards available to sweep independently.
 
 **Pass a glimpse to the protector.** When a priest loses a search glimpse worth investigating, they can tip off their current protector within shout range. The protector can check it like a personal glimpse, with their own evidence taking priority. The priest follows. Treat the tip as private and unconfirmed, preserving the party’s report, deadline and coverage. Reserve relays for confirmed reports.
 
@@ -97,7 +103,13 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Make violence draw attention.** Neutral civilians ignore footsteps. A bystander already aware of danger can notice a nearby sound and keep fleeing or seeking help. Leave investigation to guards. Let bystanders shout when they see the player attack or kill someone and flee if attacked. A stray caster bolt can frighten them. Attribute the violence to the fighter who dealt the blow.
 
+**Make an escape last through the pursuit.** After a player attack, witnesses and both kinds of collaborator keep moving away while they see the attacker or hear nearby movement. Pick another route before reaching the end of each run and turn along walls when necessary. Keep running long enough after the last cue that a brief stop or crouch cannot bait a turn. Once clear, stop and turn toward the last known threat. Fresh evidence of pursuit sends them running again. A runner stays alert to a rear grab through the turn. On open ground, let fresh runners outpace a walk while leaving enough speed advantage for a sprinting player to catch up between swings.
+
 **Let collaborators pass on what they saw.** Collaborators shout at witnessed violence and flee from attacks. After seeing the player attack or kill, they shout again when they regain sight of the player. Continuous sight keeps their report current. If no guard acknowledges either shout, they use the same routine to check guard posts and patrol endpoints. They can also share a recent sighting when active searchers request an update. After reporting, they go back to their own routine.
+
+**Let a suspicious collaborator identify the player before any violence.** Use a patrolling guard’s sight cones and recognition timing from the start. Give the player a chance to break sight, with more time when crouched or partly hidden. Once they recognize the player, they shout, seek help if needed and report later sightings just like a collaborator who saw an attack. Leave pursuit and combat to the guards. Both kinds of collaborator remain optional encounters.
+
+**Keep watching at the post.** A stationary suspicious collaborator turns toward a visible player even after a guard answers their report. When running for help or returning home, they face the route. Crouching keeps footsteps quiet, but circling in plain view still exposes the player. Once sight breaks, let the usual threat memory expire so a quiet rear approach can work again.
 
 ## Encounters and traversal
 
@@ -110,6 +122,8 @@ The player is an undead monster. The resistance leader is a necromancer who need
 **Compare routes by travel time.** Account for obstacles, turns, slopes, climbing distance, ladder congestion and the slower pace where a guard has to duck. On winding stairs, measure the remaining walk along the steps and landings. Reconsider the route as conditions change.
 
 **Let players choose their exposure.** Allow diagonal approaches toward a rail and check for obstructions through takeoff, crossing and release. Let the time to brace reflect the distance actually traveled. Let normal falling physics resolve contact with guards and scenery below. Stair treads can serve as both takeoff and landing points. Preserve a quiet crouched landing after a vault. On a ladder, allow stopping, reversing and switching to a silent climb. Crouch keeps the climber’s head below the gallery lip until the top dismount or a ladder strike can expose it. A guard at the opening can look down the ladder, and a guard below can still spot the climber when they have a clear view.
+
+**Allow a rear takedown from the top grip.** Use the normal attack input, awareness checks, damage and timing. Keep one hand braced on the ladder through the attack. Leave the player on the rungs to decide whether to climb out or retreat. A defender who sees the approach can still fight at the opening.
 
 **Let space decide who fits.** Let climbers enter from either end when the first grip is free, even if the far landing is occupied. At a blocked upper exit, changing stance keeps the climber on the top grip until they can pull out. Climbers physically block each other where they meet. When allies meet head-on, let the one who can clear the ladder sooner yield toward their landing. Hostiles can fight on the shared rungs. A healthy guard leading an ascent should try to clear space for followers. A trapped or badly wounded guard may need to strike first.
 

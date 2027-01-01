@@ -151,6 +151,7 @@ void AOrcenFighter::LeaveSearch(bool bStranded)
 {
     MotionSighting = 0;
     StairTrailExit.Reset();
+    RepositionLeft = 0.f;
     CombatStep = {};
     MeleeInspectionLeft = 0.f;
     if (Party)
@@ -315,7 +316,7 @@ TSharedPtr<FOrcenSearchParty> AOrcenFighter::PursuitFor(AOrcenFighter* Player)
 
 void AOrcenFighter::RememberBystanderSighting(AOrcenFighter* Player, bool bNewContact)
 {
-    if (Bystander != EOrcenBystander::Witness && Bystander != EOrcenBystander::Collaborator) return;
+    if (!CanReportViolence()) return;
     const double Now = GetWorld()->GetTimeSeconds();
     const FVector Seen = Player->GetActorLocation();
     const FVector Approach = ObservedApproach(*Player);
@@ -345,7 +346,7 @@ void AOrcenFighter::RememberBystanderSighting(AOrcenFighter* Player, bool bNewCo
 void AOrcenFighter::DeliverBystanderReport(AOrcenFighter* Player, bool bRequested)
 {
     if (!IsAlive() || IsHeld() ||
-        (Bystander != EOrcenBystander::Witness && Bystander != EOrcenBystander::Collaborator) ||
+        !CanReportViolence() ||
         (!bRequested && bBystanderReportDelivered) || BystanderReportTime < 0. ||
         GetWorld()->GetTimeSeconds()-BystanderReportTime > BystanderReportLifetime) return;
 
@@ -372,7 +373,7 @@ void AOrcenFighter::DeliverBystanderReport(AOrcenFighter* Player, bool bRequeste
         bBystanderReportDelivered = true;
         return;
     }
-    if (Bystander == EOrcenBystander::Collaborator && bInformedGuardNearby)
+    if (IsCollaborator() && bInformedGuardNearby)
         bBystanderReportDelivered = true;
 }
 
@@ -385,7 +386,7 @@ void AOrcenFighter::AskBystander(AOrcenFighter* Player)
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
     {
         AOrcenFighter* Candidate = *It;
-        if (Candidate->Bystander != EOrcenBystander::Collaborator || !Candidate->IsAlive() || Candidate->IsHeld() ||
+        if (!Candidate->IsCollaborator() || !Candidate->IsAlive() || Candidate->IsHeld() ||
             Candidate->BystanderReportTime < 0. || Now-Candidate->BystanderReportTime > BystanderReportLifetime ||
             (Best && Best->Sighting >= Candidate->Sighting) || GetDistanceTo(Candidate) > Range ||
             !CanHearReport(*Candidate,true) || !HasSight(Candidate)) continue;

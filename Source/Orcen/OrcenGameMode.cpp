@@ -35,7 +35,7 @@ AActor* AOrcenGameMode::ChoosePlayerStart_Implementation(AController* Player)
 const TCHAR* AOrcenGameMode::KindName(int32 Kind)
 {
     static const TCHAR* Types[] = {TEXT("PLAYER"),TEXT("SENTRY"),TEXT("ACOLYTE"),TEXT("HEAVY"),TEXT("CASTER"),
-        TEXT("PRIEST"),TEXT("CRIMINAL"),TEXT("WITNESS"),TEXT("COLLABORATOR")};
+        TEXT("PRIEST"),TEXT("CRIMINAL"),TEXT("WITNESS"),TEXT("COLLABORATOR"),TEXT("SUSPICIOUS COLLABORATOR")};
     static_assert(UE_ARRAY_COUNT(Types) == MaxRosterKind+1);
     return Kind >= 0 && Kind <= MaxRosterKind ? Types[Kind] : TEXT("UNKNOWN");
 }
@@ -79,7 +79,9 @@ TConstArrayView<FOrcenGuardSpawn> AOrcenGameMode::DefaultBystanderRoster() const
         // Watch the caster's back from beside the chapel's center aisle.
         {7, {1660,245,GalleryStandOffset}, -135},
         // The west side of the upper gallery overlooks the ladder exit.
-        {8, {-OuterX+90.,LadderY-225.,DeckZ+GalleryStandOffset}, 12}
+        {8, {-OuterX+90.,LadderY-225.,DeckZ+GalleryStandOffset}, 12},
+        // Watch the red stair landing without blocking the gallery circuit.
+        {9, {StairEnd+350.,StairY,DeckZ+GalleryStandOffset}, 160}
     };
     return Bystanders;
 }

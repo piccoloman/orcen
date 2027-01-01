@@ -71,10 +71,10 @@ To use only these two fighters, insert `bReplaceRoster=True` immediately below t
 
 | Field | Meaning |
 | --- | --- |
-| `Kind` | 1 sentry, 2 acolyte, 3 heavy, 4 caster, 5 priest, 6 criminal, 7 witness, 8 collaborator. The HUD adds a suffix for repeated kinds. Kinds 6–8 are optional encounters and stay out of the victory tally. |
+| `Kind` | 1 sentry, 2 acolyte, 3 heavy, 4 caster, 5 priest, 6 criminal, 7 witness, 8 collaborator, 9 suspicious collaborator. The HUD adds a suffix for repeated kinds. Kinds 6–9 are optional encounters and stay out of the victory tally. |
 | `Start` | Spawn position in world coordinates, in centimeters. |
 | `Yaw` | Facing in degrees. |
-| `PatrolOffset` | A guard’s patrol ends at `Start + PatrolOffset`. Omit it for a stationary post. The criminal, witness and collaborator return to their spawn posts. |
+| `PatrolOffset` | A guard’s patrol ends at `Start + PatrolOffset`. Omit it for a stationary post. Bystanders return to their spawn posts. |
 
 1. Run `./play.sh --live` to try the edited configuration using the compiled workspace.
 2. Run `./play.sh --smoke` to check the configured roster.
@@ -113,7 +113,7 @@ Each scenario exits automatically.
 |---|---|
 | `./play.sh -OrcenKnifeTest` | Check overlapping opponents, counters and steering between swings. |
 | `./play.sh -OrcenPriestTest` | Watch the priest reconsider unanswered patrol posts, recruit guards and heal wounded allies. Check coverage from the priest’s view while they escort a search on the gallery. |
-| `./play.sh -OrcenBystanderTest` | Check quiet encounters, retaliation, alerts, and flight after a strike or stray bolt. Follow a collaborator seeking help and verify that a searching guard can request a sighting within clear view. |
+| `./play.sh -OrcenBystanderTest` | Check quiet encounters, retaliation, recognition and guard reports. Compare a walking pursuit with repeated sprinting attacks. Check stamina during flight, pursuit and a fast priest rally. Check forward flight around a wall, stop-and-start pursuit, the stationary turn after losing contact and renewed flight when the attacker returns. |
 | `./play.sh -OrcenApproachTest` | Test the extra step at a ledge, ladder, rail and moving target, then ambush a searching guard. |
 | `./play.sh -OrcenChaseTest` | Check local relays, stale reports, direct sight, isolated guards returning to a pursuit and close-range circling. |
 | `./play.sh -OrcenCombatTest` | Check takedown damage, evading a survivor, healing between attacks and silent kills at or below the damage threshold. |
@@ -121,7 +121,7 @@ Each scenario exits automatically.
 | `./play.sh -OrcenTraversalTest -OrcenDemoRoster` | Check ladder movement, sound and the west patrol ambush in an isolated roster. Vault from the gallery onto the steps and from every staircase into the courtyard. Check overhead clearance and contact during the fall. |
 | `./play.sh -OrcenGalleryTest` | Check blocked shots on the stairs and ladder, shared climbs in both directions and how guards clear a defended landing. |
 | `./play.sh -OrcenStairTest` | Check movement and travel times on the spiral and turning stairs. Test crouch cover on every flight and recreate a pursuit with the priest in the queue and the last witness at the rear. Verify the first arrival leads the search and the group keeps moving. |
-| `./play.sh -OrcenLadderTest` | Fight through occupied landings and trade blows with a guard on the same ladder. |
+| `./play.sh -OrcenLadderTest` | Test a quiet rear takedown at a blocked exit, interruption, a heavy surviving and the final dismount. Fight through occupied landings and trade blows with a guard on the same ladder. |
 | `./play.sh -OrcenClimbTest` | Climb both choir tiers, watch a sentry pursue up the steps and see a guard climb an occupied tomb. |
 | `./play.sh -OrcenLowCoverTest` | Test sightlines, pursuit, melee and takedowns under cover. Check that the same guard takes the tunnel or goes around as crouch speed changes. |
 | `./play.sh -OrcenHillsTest` | Check ground support, pursuit and shared search across a crest. Confirm that hidden ground counts only after a guard sees it. Look for `ORCEN_HILLS_TEST PASS` in the log. |
@@ -254,6 +254,8 @@ For caster shots, `bolt_fired` records the caster in `actor` and the intended ta
 
 ### Check defensive timing and stamina
 
+All fighters record `sprinting`, `stamina`, `max_stamina` and `exhausted`. Compare the horizontal speed in `vel` to `WalkSpeed` for enemy movement. `exhausted` and `sprint_ready` events identify the fighter who ran out and recovered. The default priest rally matches the walking threshold, so raise the priest’s pursuit speed to test a faster rally.
+
 For roll timing, `roll_spent` records how much stamina a roll used and `roll_denied` records how much was required when you tried to roll with too little stamina. Player frames include the effective `roll_cost`, the `roll_affordable` flag and the brief `roll_denied` warning. Player frames and events during rolls include `roll_damage_fraction`. A value of 0 means full protection and 1 means full damage. The `amount` in `hit` and `bolt_hit` events reflects the scaled damage.
 
 A `parry` event records a successful deflection. Player frames show seconds remaining for a second quick parry in `parry_chain_left` and time until parrying becomes available again in `parry_cooldown_left`. The `parry_cooldown` event marks the start of the cooldown. Pressing parry during that time records `parry_denied` with the remaining seconds in `amount`.
@@ -274,6 +276,8 @@ When a player frame catches audible movement, `ladder_sound` is 1 going up, -1 g
 
 During a ladder strike, `ladder_attack_direction` is 1 for up or -1 for down, and `ladder_attack_progress` runs from 0 to 1. The `ladder_attack` event identifies the target in `other`. Check `ladder_hit` or `ladder_miss` for the outcome. A `ladder_stagger` event marks a parried strike or a stun between attacks.
 
+An upper-grip ambush uses the same `stealth` target ID as a ground takedown. A `ladder_takedown` event starts the hold. Follow `ladder_attack_progress` through impact and recovery, and check `takedown` for damage. The climber keeps the same `ladder_progress` throughout.
+
 ### Trace a sighting or call
 
 `detection_progress` runs from 0 to 1 for first sightings and for long-only or peripheral-only reacquisition during search. A guard who knows you can have `has_identified` set while the bar is still building and `personal_contact` is false. A turn toward a peripheral glimpse can show up in the guard’s `yaw` before a call. The standard and close cones can immediately restore contact in a clear view. Each `guard_call` records its `party_id`, `body_search` flag and caller-to-recipient `distance` in cm. Check `source_in_sweep` and `source_has_contact` to distinguish search recruitment from a direct alert.
@@ -288,7 +292,11 @@ For `kill_witnessed`, `actor` is the witness who saw the player land the killing
 
 ### Follow a bystander
 
-Civilian frames use roster kinds 6–8. The fields `retaliating`, `fleeing` and `seeking_help` track the response. In `bystander_shout`, `actor` is the civilian who shouted. The `other` field identifies the victim for an attack and the player when a collaborator regains sight. The preceding `bystander_reacquired` event identifies the collaborator in `actor` and the returning player in `other`. In `bystander_retaliates` and `bystander_flees`, `other` is the attacker. Events involving a civilian include `actor_kind` and `other_kind`. Guard calls use `source_kind` and `recipient_kind`.
+Civilian frames use roster kinds 6–9. The fields `retaliating`, `fleeing` and `seeking_help` track the response. For a suspicious collaborator (kind 9), compare `detection_progress` with the upper-right debug bar. It reaches 1 on identification and drops to 0 when contact ends. The `has_identified` flag stays set.
+
+When both `fleeing` and `seeking_help` are set, escape takes priority. A collaborator can still deliver a report to a guard in range. Compare `yaw`, `vel` and `route_point` across frames to follow each leg of the escape. After four seconds without a cue, `fleeing` stays set while the civilian brakes and turns in place toward the last known threat. A new `bystander_flees` event can mark a fresh sighting of a previous attacker even without another hit.
+
+In `bystander_shout`, `actor` is the civilian who shouted. The `other` field identifies the victim for an attack or the player for a sighting. A repeat sighting also produces a `bystander_reacquired` event just before the shout. In `bystander_retaliates` and `bystander_flees`, `other` is the attacker. Events involving a civilian include `actor_kind` and `other_kind`. Guard calls use `source_kind` and `recipient_kind`.
 
 When a collaborator picks a guard post or patrol endpoint to check, `bystander_post` identifies them in `actor`. It records their position at the time of selection. In `bystander_ask`, `actor` is the searching guard who asks and `other` is the collaborator. If the guard accepts the update, `bystander_answer` reverses those roles. Check the associated `chase_update` for `reported_pos`.
 

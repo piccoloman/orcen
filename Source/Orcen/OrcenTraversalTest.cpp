@@ -1017,17 +1017,25 @@ void AOrcenFighter::RunTraversalTest()
                 Guard->LastKnown=Guard->ApproachPoint=LadderFoot();
                 Check(!Guard->CanJoinLadder(true) && !Guard->SensePlayer(this).IsVisible(),
                     TEXT("the witness starts blocked at the ladder with the player outside its view"));
-                // At higher frame rates contact can return before the
-                // guard has had enough time to finish turning.
-                const auto Reacquired = [&]
+                // Occupancy alone supplies no sighting. Follow the move
+                // aside with the player still outside the normal cones.
+                for (float T=0.f; T<.5f; T+=Dt)
                 {
-                    return Guard->bHasContact && Guard->GetActorForwardVector().X>.2 &&
-                        Guard->LastKnown.Equals(Pos,.1);
-                };
-                for (float T=0.f; T<.5f && !Reacquired(); T+=Dt)
+                    Guard->ConsumeMovementInputVector();
                     Guard->UpdateEnemy(Dt,this);
-                Check(Reacquired() && !Guard->CanHitOnLadder(this),
-                    TEXT("blocked witness turns toward the ladder and reacquires the lower hold"));
+                }
+                const FVector Aside = Guard->GetPendingMovementInputVector().GetSafeNormal2D();
+                Check(!Guard->bHasContact && Guard->LastKnown.Equals(LadderFoot()) &&
+                    Guard->GetActorForwardVector().Dot(Aside)>.99,
+                    TEXT("a blocked guard faces the path aside without seeing a climber outside its cones"));
+                // Same opening, same player, guard arriving facing the report.
+                Guard->ConsumeMovementInputVector();
+                Guard->SetActorRotation((Guard->LastKnown-Guard->GetActorLocation()).GetSafeNormal2D().Rotation());
+                Check(!Guard->CanJoinLadder(true) && Guard->SensePlayer(this).IsVisible(),
+                    TEXT("facing the report brings the lower hold into normal sight"));
+                Guard->UpdateEnemy(Dt,this);
+                Check(Guard->bHasContact && Guard->LastKnown.Equals(Pos,.1) && !Guard->CanHitOnLadder(this),
+                    TEXT("a guard with a clear view reacquires the climber outside melee range"));
                 Guard->ConsumeMovementInputVector();
                 Guard->LeaveSearch();
                 Guard->SetAction(EOrcenAction::Idle);

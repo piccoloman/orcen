@@ -368,11 +368,15 @@ void AOrcenFighter::RunGalleryTest()
                 if (StairSide(From))
                     Check(Sidestep.IsNearlyZero(),TEXT("caster stays on the flight when a sidestep would cross the railing"));
                 else
-                    Check(FMath::Abs(Sidestep.GetSafeNormal2D().Y)>.99,
-                        TEXT("caster tries a clear lateral lane around an ally in the open aisle"));
+                    Check(FMath::Abs(Sidestep.GetSafeNormal2D().Y)>.99 &&
+                        Caster->GetActorForwardVector().Dot(Sidestep.GetSafeNormal2D())>.99,
+                        TEXT("caster turns to run into a clear lateral lane around an ally in the open aisle"));
                 // With identical static geometry a clear lane must permit
                 // the cast. Move the ally back in after the final lock.
                 Watcher->SetActorLocation(SavedWatcher);
+                Caster->EndSearch();
+                Caster->ConsumeMovementInputVector();
+                Caster->SetActorRotation((To-From).GetSafeNormal2D().Rotation());
                 Caster->UpdateEnemy(.1f,this);
                 Caster->Advance(.9f,this);
                 const bool bCommitted = Caster->IsWindup() && Caster->ActionRemaining()<.3f;
@@ -521,8 +525,7 @@ void AOrcenFighter::RunGalleryTest()
         Scout->GetCharacterMovement()->StopMovementImmediately();
         auto Route = [&](FVector Goal, float Speed=300.f, float Dt=.01f)
         {
-            bool bTurn = true;
-            Scout->GalleryRoute(Goal,Speed,bTurn,Dt);
+            Scout->GalleryRoute(Goal,Speed,Dt);
             return Scout->ActivePassage;
         };
         const double Around = TravelDistance(GetWorld(),Origin,East,300.);

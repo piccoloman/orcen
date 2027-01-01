@@ -90,6 +90,11 @@ void AOrcenFighter::RunBystanderTest()
             }
             auto* DemoWitness = FindPost(EOrcenBystander::Witness);
             auto* LadderObserver = FindPost(EOrcenBystander::Collaborator);
+            auto* StairObserver = FindPost(EOrcenBystander::SuspiciousCollaborator);
+            const bool bSafeStart = StairObserver && Quiet(StairObserver) && !StairObserver->SensePlayer(this).IsVisible();
+            Place(this,OrcenGallery::StairTop(1),FVector::ZeroVector);
+            Check(bSafeStart && StairObserver->SensePlayer(this).bClear,
+                TEXT("the suspicious collaborator watches the red stair landing without seeing the starting gate"));
             auto ObserveKill = [&](AOrcenFighter* View, AOrcenFighter* Target, FVector Attacker, bool bTakedown)
             {
                 if (!View || !Target) return false;
@@ -150,9 +155,122 @@ void AOrcenFighter::RunBystanderTest()
     Check(Guard->bFanningOut && !Criminal->SearchPartyId() && !Witness->SearchPartyId() && !Collaborator->SearchPartyId(),
         TEXT("guard alerts and sweep invitations never recruit civilians"));
 
+    // 11:22:01 capture. The upper marker was above the camera during the
+    // crouched approach to the red stairs. Compare both observers in isolation.
+    for (int32 Role : {1,9})
+    {
+        Clear();
+        const FVector Post(530.,1560.,518.15);
+        auto* Watcher = Spawn(Role,Post,Post+FRotator(0.,160.,0.).Vector());
+        SetCrouchedStance(true);
+        bool bTimed = true;
+        for (int32 Step=1; Step<=10; ++Step)
+        {
+            const FVector At = FMath::Lerp(FVector(-845.,1568.,98.15),FVector(-617.,1545.,138.1),(Step-1)/9.);
+            Place(this,At,Post);
+            if (Watcher->IsGuard()) Watcher->UpdateEnemy(.1f,this);
+            else Watcher->UpdateBystander(.1f,this);
+            bTimed &= FMath::IsNearlyEqual(Watcher->DetectionProgress(),Step*.1f,.001f) &&
+                Watcher->IsRecognizingPlayer()==(Step<10) && Watcher->bHasContact==(Step==10) &&
+                Watcher->bRecognizedPlayer==(Step==10);
+        }
+        Check(bTimed && (Watcher->IsGuard() || Watcher->IsCalling()),
+            Role==1 ? TEXT("a patrol fills the recognition bar in one second on the recorded stair approach") :
+                TEXT("the suspicious collaborator matches the patrol bar through the shout at one second"));
+    }
+
+    // Walk around the exposed side of the red stair post after a guard
+    // answers. The half-circle takes longer than the short threat memory.
+    Clear();
+    {
+        const FVector Post(530.,1560.,518.15);
+        const FVector Front = Post-FVector(125.,0.,0.);
+        Guard = Spawn(1,Post+FVector(0.,400.,0.),Post);
+        auto* Watcher = Spawn(9,Post,Front);
+        Place(this,Front,Post);
+        SetCrouchedStance(true);
+        Watcher->UpdateBystander(2.f*OrcenTuning().DetectTime,this);
+        const bool bAnswered = Guard->IsListening() && !Watcher->IsBystanderSeekingHelp();
+        bool bTracked = true, bOfferedGrab = false;
+        constexpr float Dt = 1.f/60.f;
+        const double Step = OrcenTuning().CrouchSpeed*Dt/125.;
+        for (double Angle=0.; Angle<UE_DOUBLE_PI; Angle+=Step)
+        {
+            const FVector Offset(-FMath::Cos(Angle),FMath::Sin(Angle),0.);
+            Place(this,Post+125.*Offset,Post);
+            Watcher->UpdateBystander(Dt,this);
+            bTracked &= Watcher->bHasContact && Watcher->GetActorForwardVector().Dot(Offset)>.95;
+            bOfferedGrab |= GetStealthTarget()==Watcher || CanAmbush(Watcher);
+        }
+        Check(bAnswered && bTracked && !bOfferedGrab && !Watcher->IsCalling() && !Watcher->SearchPartyId() &&
+            Watcher->GetPendingMovementInputVector().IsNearlyZero(),
+            TEXT("a suspicious collaborator keeps watching a crouched circle after reporting without chasing or offering a grab"));
+
+        const FVector Rear = Post+FVector(125.,0.,0.);
+        Place(this,Rear-FVector(0.,0.,OrcenGallery::DeckZ),Post);
+        for (int32 I=0; I<60; ++I) Watcher->UpdateBystander(Dt,this);
+        const bool bLost = !Watcher->HasSight(this) && !Watcher->bHasContact && !Watcher->IsThreatAware();
+        Place(this,Rear,Post);
+        Watcher->UpdateBystander(Dt,this);
+        Check(bLost && Watcher->bRecognizedPlayer && GetStealthTarget()==Watcher,
+            TEXT("breaking sight behind the gallery floor allows a later quiet rear approach"));
+    }
+
     Clear();
     const FVector HiddenAttacker(-440.,520.,98.15), HiddenVictim(-330.,520.,98.15);
     const FVector BehindPier(-820.,520.,98.15);
+    {
+        TGuardValue<float> CallRange(OrcenTuning().AlertRadius,300.f);
+        TGuardValue<float> Recognition(OrcenTuning().DetectTime,.8f);
+        Guard = Spawn(1,Ear,Away);
+        const FVector Visible(-980.,520.,98.15);
+        auto* Suspicious = Spawn(9,BehindPier,Visible);
+        Place(this,Visible,BehindPier);
+        Suspicious->UpdateBystander(.4f,this);
+        Check(Suspicious->RosterKind()==9 && Suspicious->IsCollaborator() && !Suspicious->IsGuard() &&
+            FMath::IsNearlyEqual(Suspicious->DetectionProgress(),.5f) && !Suspicious->bRecognizedPlayer &&
+            Quiet(Suspicious) && Quiet(Guard),TEXT("a quiet pass builds patrol recognition before any shout"));
+        Place(this,HiddenAttacker,HiddenVictim);
+        Place(Suspicious,BehindPier,HiddenAttacker);
+        Suspicious->UpdateBystander(.1f,this);
+        Check(!Suspicious->HasSight(this) && Suspicious->DetectionProgress()==0.f && Quiet(Suspicious),
+            TEXT("breaking sight behind the pier clears unfinished recognition"));
+        Place(this,Visible,BehindPier);
+        Place(Suspicious,BehindPier,Visible);
+        SetCrouchedStance(true);
+        Suspicious->UpdateBystander(.8f,this);
+        Check(FMath::IsNearlyEqual(Suspicious->DetectionProgress(),.5f) && Quiet(Suspicious),
+            TEXT("crouching doubles the time to identify a quiet player"));
+        SetCrouchedStance(false);
+        const FVector Seen = GetActorLocation();
+        Suspicious->UpdateBystander(.4f,this);
+        Check(Suspicious->bRecognizedPlayer && Suspicious->bHasContact && Suspicious->IsCalling() &&
+            Suspicious->IsBystanderSeekingHelp() && !Suspicious->GetPendingMovementInputVector().IsNearlyZero() &&
+            Suspicious->GetActorForwardVector().Dot(Suspicious->GetPendingMovementInputVector().GetSafeNormal2D())>.99 &&
+            !Suspicious->SearchPartyId() && Quiet(Guard),
+            TEXT("the suspicious collaborator faces the route while running for an out-of-range guard"));
+        Place(Guard,BehindPier+FVector(0.,-160.,0.),Away);
+        Place(Suspicious,BehindPier,Seen);
+        Suspicious->UpdateBystander(.05f,this);
+        Check(Guard->IsListening() && Guard->ReportSourceId()==Suspicious->GuardId &&
+            Guard->LastSeenLocation().Equals(Seen,1.) && !Guard->bRecognizedPlayer && !Guard->bHasContact &&
+            Suspicious->IsCalling() && !Suspicious->IsBystanderSeekingHelp() && !Suspicious->SearchPartyId(),
+            TEXT("the guard gets a secondhand sighting and the collaborator stops looking for help"));
+        const uint64 Delivered = Guard->Sighting;
+        Suspicious->UpdateBystander(OrcenTuning().ChaseReaction+.05f,this);
+        Check(!Suspicious->IsCalling() && Suspicious->Sighting==Delivered && !Suspicious->IsBystanderSeekingHelp(),
+            TEXT("continuous sight after delivery does not trigger another shout"));
+        Place(this,HiddenAttacker,HiddenVictim);
+        Suspicious->UpdateBystander(.5f,this);
+        Check(!Suspicious->bHasContact && Suspicious->bRecognizedPlayer && Suspicious->DetectionProgress()==0.f,
+            TEXT("losing contact clears the completed bar without forgetting the player"));
+        Place(this,Visible,BehindPier);
+        Place(Suspicious,BehindPier,Visible);
+        Suspicious->UpdateBystander(.01f,this);
+        Check(Suspicious->bHasContact && Suspicious->IsCalling(),
+            TEXT("after losing sight the collaborator reports the recognized player immediately on return"));
+    }
+    Clear();
     Guard = Spawn(1,BehindPier+FVector(0.,-130.,0.),Away);
     Cleric = Spawn(5,BehindPier+FVector(-140.,0.,0.),Away);
     Criminal = Spawn(6,HiddenVictim,HiddenAttacker);
@@ -196,14 +314,14 @@ void AOrcenFighter::RunBystanderTest()
         Criminal->GetPendingMovementInputVector().Dot(FVector::ForwardVector)>0.,
         TEXT("after losing the attacker the criminal walks home instead of searching"));
 
-    for (int32 Role : {7,8})
+    for (int32 Role : {7,8,9})
     {
         Clear();
         Guard = Spawn(1,Ear,Away);
         Criminal = Spawn(6,Victim,Player);
         auto* Civilian = Spawn(Role,Observer,Player);
         auto* TurnedAway = Spawn(Role,Observer+FVector(150.,0.,0.),Observer+FVector(240.,0.,0.));
-        if (Role == 8) Criminal->HP = OrcenTuning().KnifeDamage;
+        if (Role != 7) Criminal->HP = OrcenTuning().KnifeDamage;
         const float Health = Criminal->HP;
         AttackFrom(Player,Criminal);
         Civilian->UpdateBystander(.1f,this);
@@ -213,7 +331,8 @@ void AOrcenFighter::RunBystanderTest()
             Guard->bAlerted && !Guard->bHasContact && !Guard->bRecognizedPlayer &&
             Guard->LastSeenLocation().Equals(GetActorLocation(),1.) && !Civilian->SearchPartyId(),
             Role==7 ? TEXT("a visible assault makes the witness shout a secondhand alert") :
-                TEXT("a visible killing makes the collaborator report without identifying the attacker to the guard"));
+                Role==8 ? TEXT("a visible killing makes the collaborator report without identifying the attacker to the guard") :
+                TEXT("witnessing a kill bypasses the suspicious collaborator's recognition delay"));
     }
 
     for (bool bLethal : {false,true})
@@ -373,7 +492,7 @@ void AOrcenFighter::RunBystanderTest()
             TEXT("a witness who saw violence hears the same rear footfall without reporting it or abandoning their post"));
     }
 
-    for (int32 Role : {7,8})
+    for (int32 Role : {7,8,9})
     {
         Clear();
         auto* Civilian = Spawn(Role,Victim,Player);
@@ -387,7 +506,174 @@ void AOrcenFighter::RunBystanderTest()
             !Civilian->IsWindup() && !Civilian->SearchPartyId() &&
             Civilian->GetPendingMovementInputVector().Dot(AwayFromAttacker)>.1,
             Role==7 ? TEXT("an attacked witness flees instead of fighting") :
-                TEXT("an attacked collaborator flees instead of fighting"));
+                Role==8 ? TEXT("an attacked collaborator flees instead of fighting") :
+                TEXT("an attacked suspicious collaborator flees instead of fighting"));
+        // Hold the gap fixed within grab range. Silence must last the
+        // whole run before the victim turns to check the old hit point.
+        SetCrouchedStance(true);
+        bool bRan = true, bChecked = false, bResumed = false;
+        for (int32 I=0; I<55; ++I)
+        {
+            Civilian->ConsumeMovementInputVector();
+            Civilian->UpdateBystander(.1f,this);
+            if (I<4) continue;
+            const FVector Motion = Civilian->GetPendingMovementInputVector();
+            if (I<39) bRan &= Motion.X>.9 && Civilian->GetActorForwardVector().X>.99 && !Civilian->bHasContact;
+            if (Civilian->BystanderState.bCheckingEscape) bChecked |= Motion.IsNearlyZero();
+            if (bChecked && Civilian->bHasContact) bResumed |= Motion.X>.9;
+            bRan &= !CanAmbush(Civilian);
+        }
+        Check(bRan && bChecked && bResumed && Civilian->IsBystanderFleeing(),
+            TEXT("after a full quiet run the victim turns in place and spots a pursuer without offering a rear grab"));
+        SetCrouchedStance(false);
+        Place(this,Victim-FVector(180.,0.,0.),Victim);
+        GetCharacterMovement()->Velocity = FVector(OrcenTuning().WalkSpeed,0.,0.);
+        const uint64 BeforeSound = Civilian->Sighting;
+        Civilian->ConsumeMovementInputVector();
+        bool bLooksAhead = true;
+        for (int32 I=0; I<45; ++I)
+        {
+            Civilian->UpdateBystander(.1f,this);
+            bLooksAhead &= !Civilian->bHasContact && Civilian->GetActorForwardVector().X>.99;
+        }
+        Check(bLooksAhead && Civilian->BystanderState.Danger.Equals(GetActorLocation(),1.) &&
+            Civilian->IsBystanderFleeing() && Civilian->GetPendingMovementInputVector().X>.5 && Civilian->Sighting==BeforeSound,
+            TEXT("rear footsteps steer flight without triggering a turn or a visual report"));
+        for (int32 I=0; I<45; ++I)
+        {
+            SetCrouchedStance(I%16<6);
+            GetCharacterMovement()->Velocity.X = I%16>=8 && I%16<14 ? 0. : OrcenTuning().WalkSpeed;
+            Civilian->ConsumeMovementInputVector();
+            Civilian->UpdateBystander(.1f,this);
+            bLooksAhead &= Civilian->GetPendingMovementInputVector().X>.9 && Civilian->GetActorForwardVector().X>.99;
+        }
+        Check(bLooksAhead && Civilian->IsBystanderFleeing(),
+            TEXT("brief stops and crouches between footsteps cannot trigger repeated turns"));
+        SetCrouchedStance(false);
+        Place(this,Victim+FVector(OrcenVision::MaxRange()+100.,0.,0.),Victim);
+        for (int32 I=0; I<50; ++I) Civilian->UpdateBystander(.1f,this);
+        Check(!Civilian->IsBystanderFleeing() && !Civilian->bAlerted,
+            TEXT("flight ends after the victim loses sight and sound of the attacker"));
+        Place(this,Victim+Civilian->GetActorForwardVector()*110.,Victim);
+        Civilian->UpdateBystander(.05f,this);
+        Check(Civilian->IsBystanderFleeing() && Civilian->bHasContact,
+            TEXT("seeing the attacker return restarts flight without a second hit"));
+    }
+
+    constexpr float FlightDt = 1.f/60.f;
+    auto Move = [](AOrcenFighter* Pawn)
+    {
+        auto* Movement = Pawn->GetCharacterMovement();
+        Movement->TickComponent(FlightDt,LEVELTICK_All,&Movement->PrimaryComponentTick);
+    };
+    Clear();
+    {
+        // The outer gallery wall blocks the straight escape.
+        const FVector Corner(2200.,1860.,518.15), Behind = Corner-FVector(110.,0.,0.);
+        Collaborator = Spawn(8,Corner,Behind);
+        AttackFrom(Behind,Collaborator);
+        Collaborator->Advance(.65f,this);
+        for (int32 I=0; I<90; ++I)
+        {
+            Collaborator->UpdateBystander(FlightDt,this);
+            Move(Collaborator);
+        }
+        Check(Collaborator->IsBystanderFleeing() && OrcenGallery::Contains(Collaborator->GetActorLocation()) &&
+            GetDistanceTo(Collaborator)>600. && Collaborator->GetVelocity().Size2D()>OrcenTuning().WalkSpeed,
+            TEXT("a collaborator turns along the gallery wall and keeps running past the first escape point"));
+    }
+
+    // Keep a noisy pursuer close for a full run and recovery. Check the
+    // actual speed, including acceleration after the restart threshold.
+    Clear();
+    {
+        const auto& T = OrcenTuning();
+        const FVector Start(-1900.,0.,98.15);
+        auto* Runner = Spawn(8,Start+FVector(110.,0.,0.),Start);
+        AttackFrom(Start,Runner);
+        Runner->Advance(.65f,this);
+        bool bDrained = false, bSlowed = false, bResumed = false, bFleeing = true;
+        for (int32 I=0; I<400; ++I)
+        {
+            const FVector At = Runner->GetActorLocation();
+            Place(this,At-FVector(180.,0.,0.),At);
+            GetCharacterMovement()->Velocity.X = T.WalkSpeed;
+            Runner->UpdateBystander(FlightDt,this);
+            Move(Runner);
+            bFleeing &= Runner->IsBystanderFleeing();
+            const double Speed = Runner->GetVelocity().X;
+            bDrained |= Runner->bSprinting && Runner->Stamina<Runner->MaxStamina*.5f;
+            bSlowed |= Runner->bExhausted && Speed>0. && Speed<T.WalkSpeed;
+            bResumed |= bSlowed && Runner->bSprinting && Speed>T.WalkSpeed;
+        }
+        Check(bFleeing && bDrained && bSlowed && bResumed,
+            TEXT("sustained flight drains stamina, slows below a walk and resumes after recovery"));
+    }
+
+    // The same stamina limit applies to the priest carrying a report
+    // and to a guard in pursuit. Only movement above a walk spends it.
+    for (int32 Role : {1,5})
+    {
+        Clear();
+        auto& T = OrcenTuning();
+        TGuardValue<float> Speed(T.Enemies[Role-1].PursuitSpeed,T.SprintSpeed);
+        const FVector Start(-1200.,0.,98.15);
+        const FVector Seen = Start+FVector(Role==5 ? -300. : 1000.,0.,0.);
+        auto* Runner = Spawn(Role,Start,Seen);
+        if (Role==5) Spawn(1,FVector(1600.,0.,98.15),Start);
+        Place(this,Seen,Start);
+        Runner->Alert(this);
+        auto* Movement = Runner->GetCharacterMovement();
+        Runner->Stamina = T.SprintDrain*.5f;
+        Movement->Velocity.X = T.WalkSpeed;
+        Runner->UpdateEnemy(.1f,this);
+        const bool bRecovered = Runner->Stamina>T.SprintDrain*.5f && !Runner->bSprinting;
+        Movement->Velocity.X = T.SprintSpeed;
+        Runner->UpdateEnemy(1.f,this);
+        Check(bRecovered && Runner->bExhausted && Movement->MaxWalkSpeed<T.WalkSpeed &&
+            (Role==5 ? Runner->SeekingGuards() : Runner->bHasContact),
+            Role==5 ? TEXT("a fast priest rally uses the shared exhaustion limit") :
+                TEXT("a pursuing guard recovers at walking speed and tires when running"));
+    }
+
+    // Run both character movement components down the open aisle.
+    for (bool bSprint : {false,true})
+    {
+        Clear();
+        const FVector Start(-1500.,0.,98.15);
+        auto* Runner = Spawn(bSprint ? 9 : 7,Start+FVector(110.,0.,0.),Start);
+        AttackFrom(Start,Runner);
+        Runner->Advance(.65f,this);
+        bool bKeptRunning = true;
+        int32 Cuts = 0;
+        double WalkGap = 0.;
+        for (int32 I=0; I<270 && Runner->IsAlive(); ++I)
+        {
+            Runner->UpdateBystander(FlightDt,this);
+            Move(Runner);
+            if (I>15 && !Cuts) bKeptRunning &= Runner->IsBystanderFleeing() && Runner->GetVelocity().X>OrcenTuning().WalkSpeed;
+            if (I>25) bKeptRunning &= Runner->GetActorForwardVector().X>.99;
+            if (I==80) WalkGap = GetDistanceTo(Runner);
+            UpdateSprint(FlightDt,bSprint && I>=80 && Action==EOrcenAction::Idle && GetVelocity().Size2D()>1.);
+            if (Action==EOrcenAction::Idle)
+            {
+                GetCharacterMovement()->MaxWalkSpeed = GroundSpeed(bSprinting ? OrcenTuning().SprintSpeed : OrcenTuning().WalkSpeed);
+                AddMovementInput(FVector::ForwardVector,1.f,true);
+                Move(this);
+                if (bSprinting && GetDistanceTo(Runner)<115.)
+                {
+                    Attack();
+                    ++Cuts;
+                }
+            }
+            Advance(FlightDt,this);
+        }
+        Check(bKeptRunning && WalkGap>OrcenTuning().KnifeReach &&
+            (bSprint ? Cuts>1 && !Runner->IsAlive() && !bExhausted : GetDistanceTo(Runner)>WalkGap),
+            bSprint ? TEXT("a sprint and repeated moving cuts catch a full-health collaborator before player exhaustion") :
+                TEXT("a walking player falls behind a witness across multiple escape goals and the old timeout"));
+        UpdateSprint(FlightDt,false);
+        Place(this,Start,Victim);
     }
 
     Clear();

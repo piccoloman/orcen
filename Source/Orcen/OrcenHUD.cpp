@@ -95,6 +95,7 @@ void AOrcenHUD::DrawHUD()
     // over their head, regardless of the order in which they spawned.
     TArray<AOrcenFighter*,TInlineAllocator<2>> Priests, Patients;
     TArray<AOrcenFighter*,TInlineAllocator<7>> Roster;
+    TArray<const AOrcenFighter*,TInlineAllocator<4>> RecognitionBars;
     TArray<FVector2D,TInlineAllocator<6>> GuardLabels;
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
     {
@@ -118,10 +119,16 @@ void AOrcenHUD::DrawHUD()
         const bool Healing = F->IsPriest() && F->HealingTarget() && F->HealingTarget()->IsAlive();
         const bool Receiving = Patients.Contains(F);
         Alerted += bGuard && F->bAlerted;
-        Spotted |= bGuard && F->bAlerted && F->bHasContact;
         const float Progress = F->DetectionProgress();
-        const bool Investigating = !F->bAlerted && (F->bSearching || Progress > 0.f);
-        Suspicious += bGuard && Investigating;
+        const bool Recognizing = F->IsRecognizingPlayer();
+        const bool Confirmed = F->bHasContact && Progress >= 1.f;
+        Spotted |= (bGuard && F->bAlerted && F->bHasContact) || Confirmed;
+        const bool Investigating = !F->bAlerted && (F->bSearching || Recognizing);
+        Suspicious += Investigating;
+        // A high landing can put the entire overhead marker above the camera.
+        // Collect progress before projection, occlusion and distance culling.
+        if (OrcenTuning().bDebugOverlays && (Recognizing || (Confirmed && F->IsCalling())))
+            RecognitionBars.Add(F);
         Bolt |= F->Kind == 4 && Windup;
         if (!Healing && !Receiving && !Windup && !F->bAlerted && !F->bSearching && !F->IsListening() && Progress <= 0.f &&
             FVector::DistSquared(F->GetActorLocation(), Hero->GetActorLocation()) > FMath::Square(1100.)) continue;
@@ -180,21 +187,24 @@ void AOrcenHUD::DrawHUD()
             }
         }
         GuardLabels.Emplace(X,Y);
-        const FLinearColor Accent = Windup || F->bAlerted || F->IsBystanderRetaliating() ? Amber :
+        const FLinearColor Accent = Windup || F->bAlerted || Confirmed || F->IsBystanderRetaliating() ? Amber :
             Investigating ? Gold : bBystander ? Cool : Pearl;
         FString Name = NameFor(*F);
         if (Investigating) Name += F->bFanningOut ? TEXT("  ??") : TEXT("  ?");
-        if (F->bAlerted) Name += F->bHasContact ? TEXT("  !!") : TEXT("  !");
+        if (F->bAlerted || Confirmed) Name += F->bHasContact ? TEXT("  !!") : TEXT("  !");
         const TCHAR* Status = Healing ? TEXT("HEALING") : F->IsCalling() ? TEXT("CALLING") :
             F->IsListening() ? TEXT("RESPONDING") : F->IsPriest() && F->SeekingGuards() ? TEXT("RALLYING") :
-            F->IsBystanderRetaliating() ? TEXT("RETALIATING") : F->IsBystanderSeekingHelp() ? TEXT("SEEKING HELP") :
-            F->IsBystanderFleeing() ? TEXT("FLEEING") : nullptr;
+            F->IsBystanderRetaliating() ? TEXT("RETALIATING") : F->IsBystanderFleeing() ? TEXT("FLEEING") :
+            F->IsBystanderSeekingHelp() ? TEXT("SEEKING HELP") : nullptr;
         if (Status)
         {
             Rect(X-55,Y-46,110,21,Dark);
             Label(Status,X,Y-45,Healing ? Mint : F->IsCalling() ? Amber : Gold,.9f,true);
         }
-        Rect(X-66,Y-25,132,37,Dark);
+        float NameWidth, NameHeight;
+        GetTextSize(Name,NameWidth,NameHeight,GEngine->GetMediumFont(),.91f*Scale);
+        const float HalfWidth = FMath::Max(66.f,NameWidth/(2.f*Scale)+5.f);
+        Rect(X-HalfWidth,Y-25,2.f*HalfWidth,37,Dark);
         Label(Name,X,Y-24,Accent,.91f,true);
         Rect(X-61,Y-3,122*FMath::Clamp(F->HP/F->MaxHP,0.f,1.f),5,Receiving ? Mint : bBystander ? Accent : Red);
         if (Receiving)
@@ -211,10 +221,15 @@ void AOrcenHUD::DrawHUD()
         }
         else if (Windup)
             Rect(X-61,Y+5,122*F->ActionProgress(),4,Amber);
-        else if (Progress > 0.f && !F->bHasContact)
+        else if (Recognizing)
             Rect(X-61,Y+5,122*Progress,4,Gold);
         else if (F->Action == EOrcenAction::Recovery || F->Action == EOrcenAction::Stagger)
             Rect(X-61,Y+5,122*(1.f-F->ActionProgress()),4,Cool);
+        else if (OrcenTuning().bDebugOverlays && F->Stamina<F->MaxStamina)
+        {
+            Rect(X-61,Y+5,122,4,FLinearColor(.14f,.14f,.14f));
+            Rect(X-61,Y+5,122*F->Stamina/F->MaxStamina,4,F->bExhausted ? Amber : Cool);
+        }
     }
 
     Rect(30,28,285,63,Dark);
@@ -281,6 +296,19 @@ void AOrcenHUD::DrawHUD()
         Rect(W-239,28,209,63,Dark);
         Label(TEXT("Menu / F2    Tuning"),W-135,35,Gold,1.f,true);
         Label(FString::Printf(TEXT("F8    Save last %ds"),OrcenRecorder::WindowSeconds),W-135,61,Pearl,1.f,true);
+        float Top = OrcenVideo::IsEnabled() ? 130.f : 97.f;
+        for (const auto* Observer : RecognitionBars)
+        {
+            if (Top+38 > H-132) break;
+            const float Fill = Observer->DetectionProgress();
+            const int32 Percent = FMath::FloorToInt(100.f*Fill);
+            Rect(W-340,Top,310,38,Dark);
+            Label(NameFor(*Observer),W-330,Top+3,Pearl,.88f);
+            Label(FString::Printf(TEXT("%d%%"),Percent),W-62,Top+3,Gold,.9f,true);
+            Rect(W-330,Top+26,290,5,{.22f,.15f,.06f});
+            Rect(W-330,Top+26,290*Fill,5,Gold);
+            Top += 41.f;
+        }
     }
     if (OrcenVideo::IsEnabled())
     {
@@ -298,7 +326,7 @@ void AOrcenHUD::DrawHUD()
     const FString Health = Hero->HP > 0.f && Hero->HP < 1.f ? TEXT("<1") : FString::Printf(TEXT("%.0f"),Hero->HP);
     Label(FString::Printf(TEXT("%s  /  %.0f"),*Health,Hero->MaxHP),45,H-119,Pearl,1.1f);
     Label(Spotted ? TEXT("SPOTTED") : Alerted ? TEXT("HUNTED") : Suspicious ? TEXT("SUSPECTED") : TEXT("UNSEEN"),
-          208,H-118,Alerted ? Amber : Suspicious ? Gold : Cool);
+          208,H-118,Spotted || Alerted ? Amber : Suspicious ? Gold : Cool);
     Rect(45,H-94,275,10,{.20f,.075f,.063f});
     Rect(45,H-94,275*FMath::Clamp(Hero->HP/Hero->MaxHP,0.f,1.f),10,Red);
     const float Cost = Hero->RollCost();
@@ -385,15 +413,18 @@ void AOrcenHUD::DrawHUD()
         for (int I=0; I<7; ++I) Rect(W-491,H-111+11*I,17,2,Rail);
         Rect(W-499,H-47-66*Height,33,6,Tint);
         Label(TEXT("LADDER"),W-448,H-117,Gold,1.05f);
-        Label(Hero->IsLadderAttacking() ? (Hero->LadderAttackDirection()>0 ? TEXT("Striking up") : TEXT("Striking down")) :
+        Label(Hero->IsLadderTakedown() ? TEXT("Takedown") :
+              Hero->IsLadderAttacking() ? (Hero->LadderAttackDirection()>0 ? TEXT("Striking up") : TEXT("Striking down")) :
               Blocked ? TEXT("Blocked") : Input > 0.f ? TEXT("Climbing up") : Input < 0.f ? TEXT("Climbing down") : TEXT("Holding"),
               W-350,H-117,Tint,1.05f);
         Label(FString::Printf(TEXT("%d%%"),FMath::RoundToInt(100.f*Height)),W-77,H-117,Pearl,1.05f,true);
         Label(Pad ? TEXT("Stick up / down     X   Crouch")
                   : TEXT("W / S   Up / down     C / Ctrl   Crouch"),W-448,H-89,Pearl);
-        const AOrcenFighter* Target = Hero->IsLadderAttacking() ? nullptr : Hero->LadderTarget();
-        const TCHAR* Strike = Target ? (AboveHero(Target) ? TEXT("STRIKE UP") : TEXT("STRIKE DOWN")) : TEXT("Strike");
-        Label(FString(Pad ? TEXT("RB   ") : TEXT("LMB   ")) + Strike,W-129,H-89,Target ? Gold : Pearl,1.f,true);
+        const auto* Silent = Hero->GetStealthTarget();
+        const auto* Target = Silent ? Silent : Hero->IsLadderAttacking() ? nullptr : Hero->LadderTarget();
+        const TCHAR* Strike = Silent ? (Silent->SurvivesTakedown() ? TEXT("AMBUSH") : TEXT("SILENT KILL")) :
+            Target ? (AboveHero(Target) ? TEXT("STRIKE UP") : TEXT("STRIKE DOWN")) : TEXT("Strike");
+        Label(FString(Pad ? TEXT("RB   ") : TEXT("LMB   ")) + Strike,W-77,H-89,Target ? Gold : Pearl,1.f,true);
         if (WindupAbove>=0.f || WindupBelow>=0.f)
         {
             auto Threat = [&](float X, const TCHAR* Side, float Fill)
@@ -406,6 +437,8 @@ void AOrcenHUD::DrawHUD()
             Threat(W-448,TEXT("ABOVE"),WindupAbove);
             Threat(W-250,TEXT("BELOW"),WindupBelow);
         }
+        else if (Silent && Silent->SurvivesTakedown())
+            Label(FString::Printf(TEXT("Ambush deals %.0f damage. Target will survive."),OrcenTuning().TakedownDamage),W-448,H-61,Amber);
         else Label(Blocked ? TEXT("Strike the blocker or reverse direction.") :
                    TEXT("Release to hold. Keep moving to step off."),W-448,H-61,Pearl);
     }

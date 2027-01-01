@@ -742,12 +742,13 @@ AOrcenFighter* AOrcenFighter::LadderTarget() const
 
 float AOrcenFighter::LadderAttackProgress() const
 {
-    return IsLadderAttacking() ? LadderAttackTime / StrikeDuration(Kind) : 0.f;
+    if (!IsLadderAttacking()) return 0.f;
+    return LadderAttackTime / (IsLadderTakedown() ? LadderTakedownDuration : StrikeDuration(Kind));
 }
 
 float AOrcenFighter::LadderImpactFraction() const
 {
-    return StrikeImpact(Kind) / StrikeDuration(Kind);
+    return IsLadderTakedown() ? TakedownImpactFraction : StrikeImpact(Kind) / StrikeDuration(Kind);
 }
 
 bool AOrcenFighter::ShouldClearLadder() const
@@ -779,10 +780,12 @@ void AOrcenFighter::BeginLadderAttack()
         bRecognizedPlayer = true;
         Alert(Target);
     }
+    LadderTakedownDuration = 0.f;
+    if (!Kind && CanAmbush(Target)) GrabForTakedown(Target);
     LadderVictim = Target;
     LadderAttackSign = StrikeDirection(*this,*Target);
     LadderMotion = LadderAttackTime = 0.f;
-    OrcenRecorder::Event(TEXT("ladder_attack"), *this, Target, LadderAttackSign);
+    OrcenRecorder::Event(IsLadderTakedown() ? TEXT("ladder_takedown") : TEXT("ladder_attack"), *this, Target, LadderAttackSign);
 }
 
 void AOrcenFighter::StaggerOnLadder()
@@ -803,10 +806,24 @@ bool AOrcenFighter::AdvanceLadderFight(float Dt)
     }
     if ((IsGuard() || IsBystanderRetaliating()) && !IsLadderAttacking()) BeginLadderAttack();
     if (!IsLadderAttacking()) return false;
-    const float Impact = StrikeImpact(Kind);
+    const bool bTakedown = IsLadderTakedown();
+    const float Seconds = bTakedown ? LadderTakedownDuration : StrikeDuration(Kind);
+    const float Impact = bTakedown ? Seconds*TakedownImpactFraction : StrikeImpact(Kind);
     const float Before = LadderAttackTime;
     LadderAttackTime += Dt;
-    if (Before < Impact && LadderAttackTime >= Impact)
+    if (bTakedown && Before < Impact)
+    {
+        AOrcenFighter* Target = HeldTarget.Get();
+        if (!Target || !Target->IsHeld() || Target->HeldBy.Get()!=this || !CanHitOnLadder(Target) ||
+            FVector::Dist2D(GetActorLocation(),Target->GetActorLocation()) > OrcenTuning().StealthReach)
+        {
+            CancelTakedown();
+            return true;
+        }
+        Target->Elapsed = LadderAttackTime;
+        if (LadderAttackTime >= Impact) ResolveTakedown(Target);
+    }
+    else if (!bTakedown && Before < Impact && LadderAttackTime >= Impact)
     {
         // A dodge, obstruction or change of level can spoil the committed
         // blow. Never redirect it to somebody else during the windup.
@@ -820,7 +837,7 @@ bool AOrcenFighter::AdvanceLadderFight(float Dt)
         const float Damage = Target ? OldHP-Target->HP : 0.f;
         OrcenRecorder::Event(Damage > 0.f ? TEXT("ladder_hit") : TEXT("ladder_miss"), *this, Target, Damage);
     }
-    if (LadderAttackTime >= StrikeDuration(Kind))
+    if (LadderAttackTime >= Seconds)
     {
         LadderAttackSign = 0;
         LadderVictim.Reset();

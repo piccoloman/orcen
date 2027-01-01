@@ -73,7 +73,8 @@ void UOrcenVisuals::Outfit(int32 Kind)
     static const FLinearColor Plate[] = {
         {0.09f, 0.30f, 0.37f}, {0.92f, 0.74f, 0.48f}, {0.86f, 0.12f, 0.045f},
         {0.24f, 0.21f, 0.20f}, {0.32f, 0.13f, 0.53f}, {0.045f, 0.68f, 0.32f},
-        {0.53f, 0.26f, 0.16f}, {0.43f, 0.68f, 0.91f}, {0.59f, 0.60f, 0.16f}
+        {0.53f, 0.26f, 0.16f}, {0.43f, 0.68f, 0.91f}, {0.59f, 0.60f, 0.16f},
+        {0.96f, 0.43f, 0.045f}
     };
     const FLinearColor Color = Plate[FMath::Clamp(Kind,0,int32(UE_ARRAY_COUNT(Plate))-1)];
     for (int32 Slot = 0; Slot < Body->GetNumMaterials(); ++Slot)
@@ -431,11 +432,13 @@ static void LadderPose(FRig& Rig, const AOrcenFighter& Fighter, double U, double
     const double Weight = Draw*Recover;
     const double Strike = Weight*Cut;
     const bool Up = Fighter.LadderAttackDirection()>0;
+    const auto* Victim = Fighter.LadderTakedownTarget();
     constexpr double TopGripPhase = .62;
     const double Hang = Ease((U-.55)/(TopGripPhase-.55))*(1.-Pull);
     // Bring the shoulders under the raised wrists as the body hangs.
     Rig.Local[0].SetTranslation(FVector(4.*Sway, -7.*Hold + 12.*Hang*Crouch, -9.*Hold));
-    Rig.Bend(TEXT("spine_02"), 11.*Hold + (Up ? -18. : 23.)*Strike, 8.*Sway + 26.*Weight - 40.*Strike);
+    if (Victim) Rig.Local[0].AddToTranslation(FVector(0.,19.,12.)*Strike);
+    Rig.Bend(TEXT("spine_02"), 11.*Hold + (Victim ? 17. : Up ? -18. : 23.)*Strike, 8.*Sway + 26.*Weight - 40.*Strike);
     Rig.Bend(TEXT("neck_01"), -20.*Hold + (Up ? -9. : 34.)*Weight, -5.*Sway);
     const FTransform Mesh = Rig.Mesh.GetComponentTransform();
     const double StrikeLift = Ease(Swing/Impact)*Recover;
@@ -514,7 +517,16 @@ static void LadderPose(FRig& Rig, const AOrcenFighter& Fighter, double U, double
         const double T = .61*Pull + .39*Ease((U-LadderPullEnd)/(1.-LadderPullEnd));
         ClimbPose(Rig,Fighter,T,Pull);
     }
-    if (Fighter.IsLadderAttacking())
+    if (Victim)
+    {
+        // Keep the left hand on the bar and reach over the lip with the
+        // knife. Aim at the near thigh even for an off-centre defender.
+        const FVector Aim = Mesh.InverseTransformPosition(Victim->GetActorLocation()-FVector(0.,0.,29.));
+        const FVector Edge = (Aim-FVector(-25.,24.,155.)).GetSafeNormal();
+        Rig.Arm(true,FMath::Lerp(FVector(-41.,9.,141.),Aim-Edge*31.,Cut),Weight,
+            FMath::Lerp(FVector(-.6,.25,.8),Edge,Cut));
+    }
+    else if (Fighter.IsLadderAttacking())
     {
         const FVector Drawn(-51.,-9.,Up ? 114. : 165.);
         const FVector Extended(-20.,25.,Up ? 208. : 63.);

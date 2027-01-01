@@ -160,6 +160,8 @@ namespace
                 TEXT("\"state\":\"%s\",\"progress\":%.3f,\"remaining\":%.3f,\"awareness\":%.3f,\"alert\":%d,\"search\":%d,\"wounded\":%d,\"followup\":%d"),
                 F.GuardId, F.RosterKind(), *Vec(F.GetActorLocation()), *Vec(F.GetVelocity()), F.GetActorRotation().Yaw, F.HP, F.MaxHP,
                 *F.ActionName(), F.ActionProgress(), F.ActionRemaining(), F.Awareness, F.bAlerted, F.bSearching, F.bSurvivedTakedown, F.bFollowup);
+            S += FString::Printf(TEXT(",\"sprinting\":%d,\"stamina\":%.3f,\"max_stamina\":%.3f,\"exhausted\":%d"),
+                F.bSprinting, F.Stamina, F.MaxStamina, F.bExhausted);
             if (F.Kind)
             {
                 // Keep requested movement separate from measured velocity. A guard
@@ -230,8 +232,6 @@ namespace
             }
             else
             {
-                S += FString::Printf(TEXT(",\"sprinting\":%d,\"stamina\":%.3f,\"max_stamina\":%.3f,\"exhausted\":%d"),
-                    F.bSprinting, F.Stamina, F.MaxStamina, F.bExhausted);
                 FVector SoundPoint;
                 int32 Direction;
                 if (F.LadderSound(SoundPoint,Direction))

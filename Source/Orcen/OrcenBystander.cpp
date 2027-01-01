@@ -6,6 +6,11 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 
+namespace
+{
+    constexpr float FlightAfterContact = 4.f;
+}
+
 void AOrcenFighter::BystanderWitness(AOrcenFighter* Attacker, const AOrcenFighter* Victim)
 {
     if (!IsBystander() || !IsAlive() || !Attacker || !Victim) return;
@@ -16,6 +21,7 @@ void AOrcenFighter::BystanderWitness(AOrcenFighter* Attacker, const AOrcenFighte
         return;
     }
     if (Bystander == EOrcenBystander::Criminal && !bAttacked) return;
+    Awareness = 0.f;
     bRecognizedPlayer = true;
     ThreatAwarenessLeft = ThreatAwarenessDuration;
     RecentThreatSound.Reset();
@@ -30,25 +36,25 @@ void AOrcenFighter::BystanderWitness(AOrcenFighter* Attacker, const AOrcenFighte
         return;
     }
 
-    if (Bystander == EOrcenBystander::Collaborator)
-    {
-        BystanderState.ViolentAttacker = Attacker;
-        BystanderState.AttackerUnseenFor = 0.f;
-    }
     ShoutBystanderReport(Attacker,Victim);
     if (bAttacked) BeginBystanderFlight(*Attacker);
 }
 
 void AOrcenFighter::ShoutBystanderReport(AOrcenFighter* Player, const AOrcenFighter* Victim)
 {
-    // A returning attacker is a new sighting even at the same position.
+    if (IsCollaborator())
+    {
+        BystanderState.ReportedPlayer = Player;
+        BystanderState.UnseenFor = 0.f;
+    }
+    // A newly identified or returning player is news even at the same position.
     RememberBystanderSighting(Player,!Victim);
     bBystanderReportDelivered = false;
     CallCue = OrcenTuning().ChaseReaction;
     OrcenRecorder::Event(TEXT("bystander_shout"), *this, Victim ? Victim : Player);
     DeliverBystanderReport(Player);
     if (bBystanderReportDelivered) BystanderState.bSeekingHelp = false;
-    else if (Bystander == EOrcenBystander::Collaborator && !BystanderState.bSeekingHelp)
+    else if (IsCollaborator() && !BystanderState.bSeekingHelp)
     {
         BystanderState.bSeekingHelp = true;
         BystanderState.HelpGoal.Reset();
@@ -65,26 +71,30 @@ void AOrcenFighter::ShoutBystanderReport(AOrcenFighter* Player, const AOrcenFigh
 void AOrcenFighter::BeginBystanderFlight(const AOrcenFighter& Attacker)
 {
     OrcenRecorder::Event(TEXT("bystander_flees"), *this, &Attacker);
+    BystanderState.bAttackedByPlayer |= !Attacker.Kind;
     BystanderState.Danger = Attacker.GetActorLocation();
     BystanderState.FleeGoal.Reset();
-    BystanderState.FleeTime = 4.f;
+    BystanderState.FleeReview = 0.f;
+    BystanderState.bCheckingEscape = false;
+    BystanderState.FleeTime = FlightAfterContact;
     bAlerted = true;
 }
 
-TOptional<FVector> AOrcenFighter::BystanderEscapeGoal(FVector Danger) const
+TOptional<FVector> AOrcenFighter::BystanderEscapeGoal(FVector Danger, float Speed) const
 {
     const FVector Pos = GetActorLocation();
     FVector Away = (Pos-Danger).GetSafeNormal2D();
     if (Away.IsNearlyZero()) Away = -GetActorForwardVector();
     const bool bUpper = OrcenGallery::Contains(Pos);
     TOptional<FVector> Best;
-    double BestScore = 0.;
-    // Try several directions so walls and cover can turn the escape without
-    // sending a frightened bystander back through the attacker.
+    double BestScore = -DBL_MAX;
+    // A wall can force a sideways run. Keep an exit along either wall
+    // available in a corner, even if that costs some separation.
     for (double Reach : {550., 275.})
     {
-        for (double Turn : {0., -45., 45., -90., 90.})
+        for (double Turn : {0., -45., 45., -90., 90., -135., 135.})
         {
+            if (FMath::Abs(Turn)>90. && Best.IsSet()) continue;
             FVector Point = Pos + Reach * Away.RotateAngleAxis(Turn,FVector::UpVector);
             if (bUpper)
             {
@@ -99,15 +109,35 @@ TOptional<FVector> AOrcenFighter::BystanderEscapeGoal(FVector Danger) const
             }
             const double Separation = FVector::Dist2D(Point,Danger) - FVector::Dist2D(Pos,Danger);
             if (Separation <= BestScore || !OrcenRoutes::Clear(GetWorld(),Point,Point,true)) continue;
-            const double Distance = PostDistance(Point,420.f);
+            const bool bDirect = OrcenRoutes::Clear(GetWorld(),Pos,Point);
+            if (bDirect && Turn == 0. && Reach == 550.) return Point;
+            const double Distance = bDirect ? Reach : PostDistance(Point,Speed);
             if (Distance == DBL_MAX) continue;
-            const double Score = Separation - .25 * Distance;
+            const double Score = Separation - .25 * Distance - (bDirect ? 0. : 150.);
             if (Score <= BestScore) continue;
             Best = Point;
             BestScore = Score;
         }
     }
     return Best;
+}
+
+void AOrcenFighter::FleeBystanderThreat(float Dt)
+{
+    const auto& T = OrcenTuning();
+    const float Speed = FMath::Lerp(T.WalkSpeed,T.SprintSpeed,1.f/3.f);
+    const FVector Pos = GetActorLocation();
+    auto& Goal = BystanderState.FleeGoal;
+    BystanderState.FleeReview -= Dt;
+    // Pick the next leg before braking at the old one. Periodic reviews
+    // also let a runner change course if the attacker cuts them off.
+    if (BystanderState.FleeReview <= 0.f || (Goal && FVector::Dist(Pos,*Goal) < 75.))
+    {
+        Goal = BystanderEscapeGoal(BystanderState.Danger,Speed);
+        BystanderState.FleeReview = Goal ? .75f : .2f;
+        RouteRefresh = 0.f;
+    }
+    if (Goal) GoTowards(*Goal,Dt,Speed);
 }
 
 void AOrcenFighter::SeekBystanderHelp(float Dt)
@@ -147,11 +177,16 @@ void AOrcenFighter::SeekBystanderHelp(float Dt)
 void AOrcenFighter::UpdateBystander(float Dt, AOrcenFighter* Player)
 {
     if (!IsBystander() || !IsAlive() || IsHeld()) return;
+    UpdateAIStamina(Dt);
     CallCue = FMath::Max(0.f, CallCue-Dt);
     const FVector Pos = GetActorLocation();
     const auto Perception = SensePlayer(Player);
+    const bool bFirstRecognition = Bystander == EOrcenBystander::SuspiciousCollaborator && !bRecognizedPlayer &&
+        UpdateRecognition(Dt,Player,Perception);
     UpdateThreatAwareness(Dt,Perception);
-    bHasContact = bRecognizedPlayer && Perception.bClear;
+    bHasContact = bFirstRecognition || (bRecognizedPlayer && Perception.bClear);
+    if (Bystander == EOrcenBystander::SuspiciousCollaborator && bRecognizedPlayer)
+        Awareness = bHasContact ? 1.f : 0.f;
     if (BystanderState.bRetaliating)
     {
         if (bHasContact)
@@ -183,22 +218,23 @@ void AOrcenFighter::UpdateBystander(float Dt, AOrcenFighter* Player)
         ActivePassage = 0;
         RouteRefresh = 0.f;
     }
-    if (Bystander == EOrcenBystander::Collaborator)
+    if (IsCollaborator())
     {
         constexpr float LostSightTime = .4f;
-        const bool bKnowsViolentAttacker = Player && BystanderState.ViolentAttacker.Get() == Player;
-        if (Perception.bClear)
+        const bool bKnowsPlayer = Player && BystanderState.ReportedPlayer.Get() == Player;
+        if (bFirstRecognition) ShoutBystanderReport(Player);
+        else if (Perception.bClear)
         {
-            if (bKnowsViolentAttacker && BystanderState.AttackerUnseenFor >= LostSightTime)
+            if (bKnowsPlayer && BystanderState.UnseenFor >= LostSightTime)
             {
                 OrcenRecorder::Event(TEXT("bystander_reacquired"), *this, Player);
                 ShoutBystanderReport(Player);
             }
             else RememberBystanderSighting(Player);
-            BystanderState.AttackerUnseenFor = 0.f;
+            BystanderState.UnseenFor = 0.f;
         }
-        else if (bKnowsViolentAttacker)
-            BystanderState.AttackerUnseenFor = FMath::Min(LostSightTime,BystanderState.AttackerUnseenFor+Dt);
+        else if (bKnowsPlayer)
+            BystanderState.UnseenFor = FMath::Min(LostSightTime,BystanderState.UnseenFor+Dt);
     }
     if (IsBystanderSeekingHelp() && Player)
     {
@@ -206,18 +242,41 @@ void AOrcenFighter::UpdateBystander(float Dt, AOrcenFighter* Player)
         if (bBystanderReportDelivered || GetWorld()->GetTimeSeconds() - BystanderReportTime > BystanderReportLifetime)
             BystanderState.bSeekingHelp = false;
     }
+    // Only a personal attack makes later sightings frightening. Footsteps
+    // can sustain an escape without supplying a sighting to the guards.
+    const bool bSeesAttacker = BystanderState.bAttackedByPlayer && Perception.IsVisible();
+    if (bSeesAttacker && !IsBystanderFleeing()) BeginBystanderFlight(*Player);
     if (IsBystanderFleeing())
     {
         if (Action != EOrcenAction::Idle) return;
-        BystanderState.FleeTime = FMath::Max(0.f, BystanderState.FleeTime-Dt);
-        if (!BystanderState.FleeGoal.IsSet()) BystanderState.FleeGoal = BystanderEscapeGoal(BystanderState.Danger).Get(Pos);
-        const FVector Goal = BystanderState.FleeGoal.GetValue();
-        if (FVector::Dist(Pos,Goal) > 35.) GoTowards(Goal,Dt,420.f);
-        bAlerted = IsBystanderFleeing();
-        return;
+        TOptional<FVector> Threat;
+        if (bSeesAttacker) Threat = Pos+Perception.ToPlayer;
+        else if (BystanderState.bAttackedByPlayer) Threat = NearbyThreatSound(Perception);
+        if (Threat)
+        {
+            // A pursuer who gets past the runner cuts off the old escape.
+            if ((BystanderState.Danger-Pos).Dot(*Threat-Pos) < 0.) BystanderState.FleeReview = 0.f;
+            BystanderState.Danger = *Threat;
+            BystanderState.FleeTime = FlightAfterContact;
+            BystanderState.bCheckingEscape = false;
+        }
+        else BystanderState.FleeTime = FMath::Max(0.f,BystanderState.FleeTime-Dt);
+        if (BystanderState.FleeTime > 0.f) return FleeBystanderThreat(Dt);
+
+        // Brake after a full quiet run, then check the last known source
+        // once. A new cue at any point commits us to another full run.
+        BystanderState.bCheckingEscape = true;
+        BystanderState.FleeGoal.Reset();
+        if (GetVelocity().SizeSquared2D() > 100.) return;
+        const FVector Back = (BystanderState.Danger-Pos).GetSafeNormal2D();
+        if (!Back.IsNearlyZero() && GetActorForwardVector().Dot(Back) < .999)
+            return Face(Back,Dt);
+        BystanderState.bCheckingEscape = bAlerted = false;
     }
     if (IsBystanderSeekingHelp() && Player) return SeekBystanderHelp(Dt);
     if (Action != EOrcenAction::Idle) return;
     if (FVector::Dist(Pos,Home) > 30.) GoTowards(Home,Dt,135.f);
+    else if (Bystander == EOrcenBystander::SuspiciousCollaborator && Perception.IsVisible())
+        Face(Perception.ToPlayer,Dt);
     else Face(HomeFacing.Vector(),Dt);
 }
