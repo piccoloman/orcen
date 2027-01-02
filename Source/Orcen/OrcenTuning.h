@@ -46,7 +46,7 @@ struct FOrcenTuning
     float SightAngle = 135.f;
     float SightRate = 1.f;
     float LongSightDistance = 2400.f;
-    float LongSightAngle = 30.f;
+    float LongSightAngle = 10.f;
     float LongSightRate = .60f;
     float PeripheralSightDistance = 500.f;
     float PeripheralSightAngle = 160.f;

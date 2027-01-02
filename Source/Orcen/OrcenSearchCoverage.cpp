@@ -65,6 +65,8 @@ namespace OrcenCoverage
     {
         const double Limit = FMath::Square(Radius + .001);
         if (FVector::DistSquared(Point,Origin) <= Limit) return true;
+        for (const FVector& Center : AdditionalOrigins)
+            if (FVector::DistSquared(Point,Center) <= Limit) return true;
         if (bGallery.IsSet() && OnGallery(Point) != bGallery.GetValue()) return false;
         const FVector Offset = Point - Exit;
         for (const FVector& Direction : Directions)
@@ -96,26 +98,35 @@ namespace OrcenCoverage
     {
         const AOrcenFighter& Leader;
         const FSearchArea Area;
+        const FVector GridOrigin;
         const double Step;
         explicit FGrid(const AOrcenFighter& Owner)
             : Leader(Owner), Area(Owner.SearchArea()),
+              GridOrigin(Owner.CoveragePoints().IsEmpty() ? Area.Origin : Owner.CoveragePoints()[0]),
               Step(Owner.BaseSearchRadius() / (Owner.SearchPartyId() ? 10. : 8.)) {}
 
         const FVector& Cell(int32 Index) const { return Leader.CoveragePoints()[Index]; }
 
+        FIntPoint Column(FVector Point) const
+        {
+            return FIntPoint(FMath::RoundToInt((Point.X-GridOrigin.X)/Step),
+                FMath::RoundToInt((Point.Y-GridOrigin.Y)/Step));
+        }
+
         int32 IndexAt(FVector Point, double Radius) const
         {
             if (Step <= 0. || !Area.Contains(Point,Radius)) return INDEX_NONE;
-            const FVector& Origin = Area.Origin;
             const bool bHills = OrcenHills::Enabled();
             if (bHills && FMath::Abs(Point.Z-OnHillGround(Point).Z) > 60.) return INDEX_NONE;
-            Point.X = Origin.X + FMath::RoundToInt((Point.X-Origin.X)/Step)*Step;
-            Point.Y = Origin.Y + FMath::RoundToInt((Point.Y-Origin.Y)/Step)*Step;
+            const FIntPoint Target = Column(Point);
+            Point.X = GridOrigin.X + Target.X*Step;
+            Point.Y = GridOrigin.Y + Target.Y*Step;
             // A rounded column can straddle a landing or stair edge. Never
             // answer from another surface on the opposite side of a drop.
             return Leader.CoveragePoints().IndexOfByPredicate([Point,bHills](const FVector& Sample)
             {
-                return Point.X==Sample.X && Point.Y==Sample.Y && (bHills || FMath::Abs(Point.Z-Sample.Z)<=60.);
+                return FMath::IsNearlyEqual(Point.X,Sample.X,.001) && FMath::IsNearlyEqual(Point.Y,Sample.Y,.001) &&
+                    (bHills || FMath::Abs(Point.Z-Sample.Z)<=60.);
             });
         }
     };
@@ -168,32 +179,37 @@ void AOrcenFighter::ResizeSearchCoverage()
     using namespace OrcenCoverage;
     const FGrid Grid(*this);
     auto& Map = SearchCoverage;
-    if (Grid.Step<=0.) return;
-    // Contract only the active mask. Map indices, original contributors
-    // and every guard's sampling cursor survive a later expansion.
-    bool bMaskChanged = false;
+    if (Grid.Step<=0. || SearchLimit<=0.f) return;
+    // Keep a common lattice across the whole union. Samples stay in place
+    // when a radius changes or an area leaves and later rejoins the search.
+    TSet<FIntVector> Sampled;
+    Sampled.Reserve(Map.Points.Num());
+    bool bChanged = false;
     for (int32 I=0; I<Map.Points.Num(); ++I)
     {
-        const bool bInside = Grid.Area.Contains(Map.Points[I],SearchLimit);
+        const FVector& Point = Map.Points[I];
+        const FIntPoint Column = Grid.Column(Point);
+        Sampled.Add(FIntVector(Column.X,Column.Y,FMath::RoundToInt(Point.Z*1000.)));
+        const bool bInside = Grid.Area.Contains(Point,SearchLimit);
         if (bInside && Map.Visible[I]==Blocked)
         {
             Map.Visible[I] = Map.Archived[I];
-            bMaskChanged = true;
+            bChanged = true;
         }
         else if (!bInside && Map.Visible[I]!=Blocked)
         {
             Map.Archived[I] = Map.Visible[I];
             Map.Visible[I] = Blocked;
-            bMaskChanged = true;
+            bChanged = true;
         }
     }
-    if (bMaskChanged) ++Map.Revision;
-    if (SearchLimit <= Map.Extent) return;
-    ++Map.Revision;
-    // Bound the grid by the base sphere and any escape route, then probe
-    // collision only for newly reachable samples.
-    const FVector& Origin = Grid.Area.Origin;
-    FVector Min = Origin, Max = Origin;
+    const FVector& Origin = Grid.GridOrigin;
+    FVector Min = Grid.Area.Origin, Max = Min;
+    for (const FVector& Center : Grid.Area.AdditionalOrigins)
+    {
+        Min = Min.ComponentMin(Center);
+        Max = Max.ComponentMax(Center);
+    }
     for (const FVector& Direction : Grid.Area.Directions)
     {
         const FVector End = Grid.Area.Exit + Direction * Grid.Area.Extension(SearchLimit);
@@ -212,14 +228,56 @@ void AOrcenFighter::ResizeSearchCoverage()
             for (int32 X=Xs.X; X<=Xs.Y; ++X)
             {
                 const FVector Point = Surface.Project(Origin + FVector(X*Grid.Step,Y*Grid.Step,0.));
-                if (!Grid.Area.Contains(Point,SearchLimit) || (Map.Extent>0.f && Grid.Area.Contains(Point,Map.Extent)) ||
-                    !CanOccupy(GetWorld(),Point,Surface.bGallery)) continue;
+                const FIntVector Key(X,Y,FMath::RoundToInt(Point.Z*1000.));
+                if (Sampled.Contains(Key)) continue;
+                if (!Grid.Area.Contains(Point,SearchLimit) || !CanOccupy(GetWorld(),Point,Surface.bGallery)) continue;
+                Sampled.Add(Key);
                 Map.Points.Add(Point);
                 Map.Visible.Add(0);
                 Map.Archived.Add(0);
+                bChanged = true;
             }
     Map.Extent = SearchLimit;
     Map.Stride = SamplingStride(Map.Points.Num());
+    if (bChanged)
+    {
+        Map.CompletedFrame.Reset();
+        ++Map.Revision;
+    }
+}
+
+void AOrcenFighter::MergeSearchCoverage(const FOrcenSearchCoverage& Other)
+{
+    using namespace OrcenCoverage;
+    ResizeSearchCoverage();
+    const FGrid Grid(*this);
+    auto& Map = SearchCoverage;
+    if (Grid.Step <= 0. || Map.Points.IsEmpty() || &Map == &Other) return;
+    TMap<FIntPoint,TArray<int32,TInlineAllocator<2>>> Columns;
+    Columns.Reserve(Map.Points.Num());
+    for (int32 I=0; I<Map.Points.Num(); ++I) Columns.FindOrAdd(Grid.Column(Map.Points[I])).Add(I);
+    for (int32 I=0; I<Other.Points.Num(); ++I)
+    {
+        const int32 Mark = Other.Visible[I] == Blocked ? Other.Archived[I] : Other.Visible[I];
+        if (Mark <= 0) continue;
+        const FVector& Point = Other.Points[I];
+        const auto* Nearby = Columns.Find(Grid.Column(Point));
+        if (!Nearby) continue;
+        int32 Closest = INDEX_NONE;
+        double HeightGap = 60.;
+        for (int32 Index : *Nearby)
+        {
+            const FVector& Sample = Map.Points[Index];
+            const double Gap = FMath::Abs(Point.Z-Sample.Z);
+            if (Gap > HeightGap || OnGallery(Sample) != OnGallery(Point)) continue;
+            HeightGap = Gap;
+            Closest = Index;
+        }
+        if (Closest == INDEX_NONE) continue;
+        int32& Current = Map.Visible[Closest] == Blocked ? Map.Archived[Closest] : Map.Visible[Closest];
+        if (!Current) Current = Mark;
+    }
+    Map.CompletedFrame.Reset();
 }
 
 int32 AOrcenFighter::SearchCoverageCount() const
@@ -233,7 +291,7 @@ int32 AOrcenFighter::SearchCoverageCount() const
 
 int32 AOrcenFighter::SearchCoveragePass() const
 {
-    const AOrcenFighter* Lead = IsPriest() ? EscortSearchLeader() : SearchLeader();
+    const AOrcenFighter* Lead = IsPriest() && !Party ? EscortSearchLeader() : SearchLeader();
     const AOrcenFighter& Owner = Lead ? *Lead : *this;
     return Owner.bFanningOut ? Owner.SearchCoverage.Pass : 0;
 }
@@ -261,7 +319,7 @@ AOrcenFighter* AOrcenFighter::EscortSearchLeader() const
 {
     if (!IsPriest() || !bSearching || bHasContact || SeekingGuards() || !IsAlive() || IsHeld()) return nullptr;
     const AOrcenFighter* Guard = PriestProtector();
-    if (!Guard || !Guard->IsAlive() || Guard->IsHeld() || !Guard->Party || Guard->Party != Priest.Incident.Pin())
+    if (!Guard || !Guard->IsAlive() || Guard->IsHeld() || GetDistanceTo(Guard) > OrcenTuning().AlertRadius || !Guard->Party || Guard->Party != Priest.Incident.Pin())
         return nullptr;
     AOrcenFighter* Lead = Guard->SearchLeader();
     return Lead && Lead->bFanningOut && Lead->SearchSecondsLeft() > 0.f ? Lead : nullptr;
@@ -270,7 +328,7 @@ AOrcenFighter* AOrcenFighter::EscortSearchLeader() const
 int32 AOrcenFighter::SearchContribution() const
 {
     if (!Kind || (!IsPriest() && !bFanningOut)) return 0;
-    const AOrcenFighter* Lead = IsPriest() ? EscortSearchLeader() : SearchLeader();
+    const AOrcenFighter* Lead = IsPriest() && !Party ? EscortSearchLeader() : SearchLeader();
     if (IsPriest() && !Lead) return 0;
     int32 Cells = 0;
     for (int32 Mark : (Lead ? Lead : this)->SearchCoverage.Visible)
@@ -283,7 +341,7 @@ void AOrcenFighter::RecordSearchCoverage(float Dt)
     using namespace OrcenCoverage;
     // Ownership follows the incident leader. The cursor and sampling clock
     // stay local so one observer never consumes another's observation budget.
-    AOrcenFighter* Lead = IsPriest() ? EscortSearchLeader() : SearchLeader();
+    AOrcenFighter* Lead = IsPriest() && !Party ? EscortSearchLeader() : SearchLeader();
     if (IsPriest() && !Lead)
     {
         SearchObservation = {};
@@ -343,7 +401,7 @@ void AOrcenFighter::RecordSearchCoverage(float Dt)
         bMarked = true;
     };
     const auto& T = OrcenTuning();
-    const float CrouchExposure = 2.f * FMath::Clamp(T.SearchDetectTime,.05f,FMath::Max(.10f,T.DetectTime)-.05f);
+    const float CrouchExposure = 2.f * FMath::Clamp(T.SearchDetectTime,.05f,FMath::Max(.10f,T.DetectTime)-.05f) / RecognitionMultiplier;
     // Recheck these few cell rays every tick, independent of the rotating
     // sampler. A lost view discards all progress for that observer.
     Observation.Cells.RemoveAll([&](FOrcenSearchObservation::FCell& Cell)
@@ -401,7 +459,7 @@ namespace OrcenCoverage
             for (TActorIterator<AOrcenFighter> It(World); It; ++It)
             {
                 if (!It->IsAlive() || It->IsHeld()) continue;
-                if (It->IsPriest())
+                if (It->IsPriest() && !It->SearchLeader())
                 {
                     if (It->EscortSearchLeader() != &Leader) continue;
                 }
@@ -653,11 +711,15 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
         if (*It == this || !It->Kind || !It->IsAlive()) continue;
         Reserved.Add(It->GetActorLocation());
         if (!Lead || It->SearchLeader() != Lead || !It->bFanningOut) continue;
-        if (It->bInspecting || It->bCoordinating) Directions.Add(It->SearchHeading);
+        const bool bSameArea = It->LastKnown.Equals(LastKnown,1.);
+        if (It->bInspecting || It->bCoordinating)
+        {
+            if (bSameArea) Directions.Add(It->SearchHeading);
+        }
         else
         {
             Reserved.Add(It->SearchGoal);
-            Directions.Add((It->SearchGoal - LastKnown).GetSafeNormal2D());
+            if (bSameArea) Directions.Add((It->SearchGoal - LastKnown).GetSafeNormal2D());
             if (!It->bScanning && It->Glimpse.Remaining <= 0.f && !It->IsHeld() &&
                 It->SearchLeg >= 0 && It->LegElapsed < It->SearchTravelLimit)
             {
@@ -680,12 +742,20 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
     const AOrcenFighter& Owner = Lead ? *Lead : *this;
     const auto& Cells = Owner.SearchCoverage.Visible;
     const FGrid Grid(Owner);
+    FSearchArea AssignedArea = Grid.Area;
+    if (!AssignedArea.AdditionalOrigins.IsEmpty())
+    {
+        AssignedArea.AdditionalOrigins.Reset();
+        if (!LastKnown.Equals(AssignedArea.Origin,1.))
+            AssignedArea = MakeSearchArea(LastKnown,LastKnown,FVector::ZeroVector);
+    }
     TArray<FVector, TInlineAllocator<200>> Unseen;
     int32 DistantUnseen = 0;
     for (int32 I = 0; I < Cells.Num(); ++I)
     {
         if (Cells[I]) continue;
         const FVector Point = Grid.Cell(I);
+        if (bAssign && !AssignedArea.Contains(Point,Radius)) continue;
         Unseen.Add(Point);
         DistantUnseen += FVector::DistSquared(Pos,Point) > FMath::Square(4.*Grid.Step);
     }
@@ -742,11 +812,13 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
         Point = Surface.Project(Point);
         const bool bUpper = Surface.bGallery;
         if (bUpper && !OnGallery(Point)) return;
-        const FVector Offset = Point - LastKnown;
+        const bool bHomeArea = AssignedArea.Contains(Point,Radius);
+        const FVector Offset = Point - (bHomeArea ? LastKnown : Pos);
         const double Depth = Offset.Size();
         // The chord to a landing can be short even when the walk around a
         // spiral is long. Keep the usual area and arrival checks.
-        if (!Grid.Area.Contains(Point,Radius) || (!bStairContinuation && bAssign && Depth < Radius * .26) ||
+        if ((bAssign ? !bHomeArea : !Grid.Area.Contains(Point,Radius)) ||
+            (!bStairContinuation && bAssign && Depth < Radius * .26) ||
             FVector::Dist(Pos, Point) < (bStairContinuation ? ArrivalDistance : MinStep)) return;
         const bool bTransition = !bHills &&
             (bUpper != bOnDeck || OrcenGallery::StairSide(Pos) || OrcenGallery::StairSide(Point));
@@ -802,16 +874,27 @@ bool AOrcenFighter::ChooseSearchPoint(bool bReassign)
     for (const FSurface& Surface : SearchSurfaces())
     {
         for (const FVector& Corner : OrcenRoutes::GetCorners(GetWorld(), Surface.bGallery)) Consider(Corner, Surface, true);
-        for (int32 I = 0; I < 20; ++I)
+        auto ConsiderAround = [&](FVector Center)
         {
-            const FVector Bearing = SearchHeading.RotateAngleAxis(I * 18., FVector::UpVector);
-            for (double Depth : {.94, .68, .42}) Consider(LastKnown + Bearing * Radius * Depth, Surface, false);
+            for (int32 I = 0; I < 20; ++I)
+            {
+                const FVector Bearing = SearchHeading.RotateAngleAxis(I * 18., FVector::UpVector);
+                for (double Depth : {.94, .68, .42}) Consider(Center + Bearing * Radius * Depth, Surface, false);
+            }
+        };
+        ConsiderAround(LastKnown);
+        if (!bAssign && !Grid.Area.AdditionalOrigins.IsEmpty())
+        {
+            if (!Grid.Area.Origin.Equals(LastKnown,1.)) ConsiderAround(Grid.Area.Origin);
+            for (const FVector& Center : Grid.Area.AdditionalOrigins)
+                if (!Center.Equals(LastKnown,1.)) ConsiderAround(Center);
         }
-        for (const FVector& Route : Grid.Area.Directions)
+        const auto& Area = bAssign ? AssignedArea : Grid.Area;
+        for (const FVector& Route : Area.Directions)
         {
             for (double Fraction : {.35,.85})
             {
-                const FVector Point = Grid.Area.Exit + Route * (Radius + Grid.Area.Extension(Radius) * Fraction);
+                const FVector Point = Area.Exit + Route * (Radius + Area.Extension(Radius) * Fraction);
                 if (FVector::DistSquared(Surface.Project(Point),LastKnown) > FMath::Square(Radius))
                     Consider(Point,Surface,false);
             }

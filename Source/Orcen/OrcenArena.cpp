@@ -148,6 +148,8 @@ void BuildOrcenCourtyard(UWorld& World)
             Light->SetLightColor(Tint);
             Light->SetIntensity(Intensity);
             Light->SetCastShadows(Shadows);
+            // Use the key light for fog and translucent surfaces.
+            Light->SetForwardShadingPriority(Shadows ? 1 : 0);
             Light->RegisterComponent();
         };
         Sun({-48,39,0}, {1.f,.80f,.62f}, 6.4f, true);

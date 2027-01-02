@@ -7,6 +7,7 @@
 #include "OrcenTuning.h"
 #include "OrcenFighter.generated.h"
 
+class AOrcenHideBox;
 class UAudioComponent;
 class UCameraComponent;
 class UPointLightComponent;
@@ -56,6 +57,7 @@ struct FOrcenChaseCall
     TOptional<FVector> StairTrailExit;
     uint64 MotionSighting = 0;
     TWeakObjectPtr<class AOrcenFighter> Speaker;
+    int32 IncomingPartyId = 0;
     int32 SourceId = 0;
     float Remaining = 0.f, Cooldown = 0.f;
     bool bRelay = false;
@@ -97,7 +99,7 @@ struct FOrcenGlimpse
 
 enum class EOrcenAction : uint8
 {
-    Idle, Windup, Strike, Recovery, Parry, Counter, Roll, Stagger, Stealth, Dead, Held, Climb, Approach
+    Idle, Windup, Strike, Recovery, Parry, Counter, Roll, Stagger, Stealth, Dead, Held, Climb, Approach, EnterBox, Hidden, ExitBox
 };
 
 enum class EOrcenTraversal : uint8
@@ -140,6 +142,13 @@ public:
     virtual void Landed(const FHitResult& Hit) override;
     virtual void CalcCamera(float Dt, FMinimalViewInfo& OutResult) override;
     const FOrcenCameraDiagnostics& GetCameraDiagnostics() const { return CameraDiagnostics; }
+    AOrcenHideBox* AvailableHideBox() const;
+    void ToggleHideBox();
+    bool IsUsingHideBox() const { return HideBox.IsValid(); }
+    float HideBoxProgress() const;
+    FVector HideBoxApproach() const;
+    bool EntryWasSeen() const;
+    bool CanExitHideBox() const;
     bool IsAirborne() const;
     bool IsUnderLowCover() const;
     bool TryClimb(FVector WorldDir);
@@ -203,6 +212,14 @@ public:
     FVector PriestGoal() const { return Priest.Goal; }
     bool HasSeenBody(const AOrcenFighter* Body) const { return SeenBodies.Contains(Body); }
     int32 GuardId = 0;
+    bool bBellOnRecognition = false, bBellOnCasualty = false;
+    bool bHeardBell = false;
+    FVector SecondaryPostOffset = FVector::ZeroVector;
+    FVector SecondaryPatrolOffset = FVector::ZeroVector;
+    float BellPullProgress = 0.f;
+    bool IsRunningToBell() const { return bRunningToBell && IsAlive(); }
+    void BroadcastBellAlarm(AOrcenFighter& Player);
+    void UseSecondaryPatrol();
     float HP = 100.f, MaxHP = 100.f, Awareness = 0.f;
     bool bAlerted = false, bSearching = false, bCrouchedStance = false;
     bool bSurvivedTakedown = false, bFollowup = false;
@@ -286,6 +303,13 @@ private:
     UPROPERTY() TObjectPtr<UStaticMeshComponent> Orb;
     UPROPERTY() TObjectPtr<UPointLightComponent> Halo;
 
+    TWeakObjectPtr<AOrcenHideBox> HideBox;
+    TArray<TWeakObjectPtr<AOrcenFighter>> EntryWitnesses;
+    FVector BoxLanding = FVector::ZeroVector;
+    void WitnessBoxEntry(AOrcenFighter* Observer);
+    bool ConcealedFrom(const AOrcenFighter* Observer) const;
+    bool FindBoxExit(FVector& Landing) const;
+    void AdvanceHideBox(float Dt);
     TWeakObjectPtr<AOrcenFighter> CounterTarget;
     TWeakObjectPtr<AOrcenFighter> HeldTarget, HeldBy;
     TWeakObjectPtr<AOrcenFighter> RecentAmbushTarget;
@@ -401,6 +425,7 @@ private:
         bool IsVisible() const { return bClear || bGlimpse; }
         bool HeardMovement() const { return bFootsteps || bLadderNoise; }
     };
+    float FootstepHearingRadius() const;
     FPlayerPerception SensePlayer(const AOrcenFighter* Player) const;
     bool UpdateRecognition(float Dt, const AOrcenFighter* Player, const FPlayerPerception& Perception, bool bUnfocusedSearch = false);
     bool KnowsPlayerThreat() const { return bRecognizedPlayer || bKnowsPlayerThreat; }
@@ -425,6 +450,13 @@ private:
     static constexpr float PatrolSpeed = 102.f, PatrolDelay = 1.5f;
     bool bHeadingHome = false;
     float TimeUnseen = 0.f, SearchRemaining = 0.f, PatrolPause = 0.f;
+    bool bRunningToBell = false;
+    float RecognitionMultiplier = 1.f;
+    bool CanSeeCasualty(const AOrcenFighter& Other) const;
+    void BeginBellRun(const AOrcenFighter* Casualty = nullptr);
+    bool UpdateBellRun(float Dt, AOrcenFighter& Player);
+    void UpdateSearchMovement(float Dt, AOrcenFighter* Player);
+    void UpdatePatrol(float Dt);
     struct FBystanderState
     {
         TOptional<FVector> FleeGoal, HelpGoal, RetaliationPoint;
@@ -473,21 +505,31 @@ private:
     void HearChaseCall(AOrcenFighter* Speaker, bool bFirst, bool bRelay);
     void AdvanceChaseCall(float Dt);
     TSharedPtr<FOrcenSearchParty> Party;
-    TWeakPtr<FOrcenSearchParty> ActiveReportWeak;
     TSet<TWeakObjectPtr<AOrcenFighter>> InvestigatedBodies;
     TSet<TWeakObjectPtr<const AOrcenFighter>> SeenBodies;
     int32 NextPartyId = 1;
     uint64 LastContactFrame = 0;
-    uint64 BodyCallFrame = MAX_uint64;
     bool bCanCall = false;
     void PromoteWitness();
-    void IsolateReport();
-    bool NeedsSeparateReport() const;
+    void UpdatePartyCommunication(float Dt);
+    void SplitDisconnectedParty();
+    void MergeLocalParty(AOrcenFighter& Other);
+    struct FPartyExchange
+    {
+        TWeakObjectPtr<AOrcenFighter> Listener;
+        int32 SpeakerParty, ListenerParty;
+        float Remaining;
+    };
+    TArray<FPartyExchange> PartyExchanges;
+    float PartyCallElapsed = 0.f;
     void JoinSearch(TSharedPtr<FOrcenSearchParty> Incident, bool bBatch = false, bool bReport = false);
+    void ClearPursuitReport();
+    void ChangeParty(TSharedPtr<FOrcenSearchParty> Next, bool bStranded = false);
     void LeaveSearch(bool bStranded = false);
     void EndSearch();
     void NoticeBody(AOrcenFighter* Player, bool bObserveOnly = false);
-    void InvestigateBody(AOrcenFighter* Player, AOrcenFighter* Body, FVector Point);
+    void InvestigateBody(AOrcenFighter* Player, AOrcenFighter* Body, FVector Point, bool bReported = false);
+    void CallForBody(AOrcenFighter* Body, FVector Point);
     void RecordCall(AOrcenFighter* Ally, FVector Point, AOrcenFighter* Body = nullptr);
     bool AtSearchSite() const;
     void PrepareSector();
@@ -509,8 +551,9 @@ private:
     void TipProtectorAboutGlimpse(const AOrcenFighter* Player);
     void CheckGlimpse(float Dt);
     bool AdvanceSearchClock(float Dt);
-    void CallNearby(TSharedPtr<FOrcenSearchParty> Incident = nullptr, bool bRelay = false);
-    TSharedPtr<FOrcenSearchParty> PursuitFor(AOrcenFighter* Player);
+    enum class ECall { Alert, Relay, Continuous, Periodic };
+    void CallNearby(TSharedPtr<FOrcenSearchParty> Incident = nullptr, ECall Call = ECall::Alert);
+    TSharedPtr<FOrcenSearchParty> PursuitFor(AOrcenFighter* Player, bool bLocalCall = true);
     void BeginSweep();
     void ResetSweep();
     void UpdateSweep(float Dt);
@@ -525,6 +568,7 @@ private:
     void ResetSearchCoverage();
     void ClearRecentSearchGoals();
     void ResizeSearchCoverage();
+    void MergeSearchCoverage(const FOrcenSearchCoverage& Other);
     FVector SearchGoal = FVector::ZeroVector, RoutePoint = FVector::ZeroVector;
     FVector SearchVia = FVector::ZeroVector;
     FVector SearchHeading = FVector::ForwardVector;
@@ -561,9 +605,13 @@ private:
     void RunControlsTest();
     void RunKnifeTest();
     void RunApproachTest();
+    void RunCommunicationTest();
+    void RunHideTest();
     void RunPartyTest();
     void RunCoordinationTest();
     void RunBystanderTest();
+    void RunBellTest();
+    void RunBellSceneTest();
     void RunBodyTest();
     void RunCameraTest();
     void RunOrbitTest(float Dt);

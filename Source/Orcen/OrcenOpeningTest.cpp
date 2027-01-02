@@ -137,7 +137,9 @@ void AOrcenFighter::RunOpeningTest()
     {
         if (!G[I]->IsBodySearch()) continue;
         ++Joined;
-        bShared &= G[I]->SearchPartyId() == Incident && G[I]->SearchLeader() == Patrol &&
+        // A responder can move out of earshot with its own copy of this report.
+        bShared &= G[I]->SearchLeader() && G[I]->SearchLeader()->InvestigatedBodies.Contains(Sentry) &&
+            FMath::IsNearlyEqual(G[I]->SearchSecondsLeft(),Patrol->SearchSecondsLeft(),.05f) &&
             G[I]->LastSeenLocation().Equals(Body,1.) && G[I]->InvestigatedBodies.Contains(Sentry);
     }
     Members = FMath::Max(Members,Joined);

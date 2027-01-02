@@ -85,7 +85,7 @@ void AOrcenFighter::RunSearchTest()
         SetActorLocation(Hideout);
         Lead->UpdateEnemy(.3f,this);
         Helper->SetActorLocation(ReplayCenter+FVector(125.,0.,0.));
-        Lead->CallNearby();
+        Helper->JoinSearch(Lead->Party);
         Lead->AdvanceSearchClock(.75f);
         ReplayParty = Lead->SearchPartyId();
         ReplayDeadline = Lead->SearchSecondsLeft();
@@ -195,9 +195,12 @@ void AOrcenFighter::RunSearchTest()
         bCrouchedStance = true;
         Guards[1]->UpdateEnemy(.1f, this);
         Expect(!Guards[1]->bHasContact, TEXT("observer loses sight"));
-        Guards[2]->CallNearby();
+        Guards[2]->UpdatePartyCommunication(OrcenTuning().ChaseCallInterval);
         Expect(Guards[1]->LastKnown.Equals(Report) && Guards[1]->TimeUnseen > 0.f,
             TEXT("hearsay cannot refresh the original observer"));
+        // Exercise one connected four-person sweep across the entire arena.
+        // The communication suite separately splits and reunites a sweep.
+        OrcenTuning().AlertRadius = 5000.f;
         return;
     }
     if (PassStartTime >= 0.f)
@@ -599,7 +602,7 @@ void AOrcenFighter::RunSearchTest()
             TEXT("the deck occludes the sample above and vertical separation counts toward the radius"));
         auto* Helper = Guards[2];
         Helper->SetActorLocation(Above);
-        Guard->CallNearby();
+        Helper->JoinSearch(Guard->Party);
         Expect(Helper->SearchLeader() == Guard && !Helper->bFanningOut && Guard->CoverageRadius() == OriginalRadius,
             TEXT("a helper directly overhead must reach the reported floor before joining the sweep"));
         Helper->SetActorLocation(Below-FVector(0,140,0));
@@ -638,7 +641,7 @@ void AOrcenFighter::RunSearchTest()
         const FTransform HelperPost = Helper->GetActorTransform();
         Helper->SetActorLocation(Center - FVector(180,0,0));
         const float TimeBeforeJoin = Guard->SearchSecondsLeft();
-        Guard->CallNearby();
+        Helper->JoinSearch(Guard->Party);
         const double PartyRadius = Guard->CoverageRadius();
         const auto PartyArea = Guard->SearchArea();
         Expect(Helper->bFanningOut && FMath::IsNearlyEqual(PartyRadius,OriginalRadius*FMath::Sqrt(2.),.1) &&
@@ -767,11 +770,14 @@ void AOrcenFighter::RunSearchTest()
         Guard->UpdateEnemy(.7f,this);
         Expect(Guard->IsSearchLeader() && !Next->SearchPartyId(), TEXT("first witness starts beyond the other guard's call radius"));
         Next->UpdateEnemy(.7f,this);
-        Expect(Next->bHasContact && Next->SearchLeader() == Guard,
-            TEXT("independent sighting joins the first witness even outside call range"));
+        Expect(Next->bHasContact && Next->IsSearchLeader() && Guard->IsSearchLeader() && Next->SearchPartyId() != Guard->SearchPartyId(),
+            TEXT("independent sightings stay separate beyond shout range"));
         SetActorLocation(Hideout);
         Next->UpdateEnemy(.3f,this);
         Next->SetActorLocation(FVector(200,0,98));
+        Guard->bHasContact = false;
+        Next->UpdatePartyCommunication(OrcenTuning().ChaseCallInterval);
+        Next->UpdatePartyCommunication(OrcenTuning().ChaseReaction);
         Guard->SetActorLocation(Center);
         Guard->UpdateEnemy(.3f,this);
         Expect(Next->bCoordinating && Guard->bInspecting,TEXT("helper turns while leader inspects"));
@@ -789,6 +795,8 @@ void AOrcenFighter::RunSearchTest()
         SetActorLocation(Hideout);
         Guard->SetActorLocation(Revised);
         Next->SetActorLocation(FVector(200,0,98));
+        Guard->bHasContact = false;
+        Next->UpdatePartyCommunication(.2f);
         Next->UpdateEnemy(.3f,this);
         Guard->UpdateEnemy(.3f,this);
         Guard->UpdateEnemy(.45f,this);
@@ -810,10 +818,10 @@ void AOrcenFighter::RunSearchTest()
             !Retained.ContainsByPredicate([Next](FVector Point){ return !Next->SearchCellSeen(Point); }),
             TEXT("leader death transfers the original search deadline and visible area"));
         Guards[3]->SetActorLocation(Revised + FVector(180,0,0));
-        Next->CallNearby();
+        Guards[3]->JoinSearch(Next->Party);
         Next->AdvanceSearchClock(.2f);
         Guards[4]->SetActorLocation(Revised + FVector(0,180,0));
-        Next->CallNearby();
+        Guards[4]->JoinSearch(Next->Party);
         Expect(Guards[3]->bCoordinating && Guards[4]->bCoordinating && !Next->bCoordinating,
             TEXT("two quick arrivals share a helper pause"));
         Next->AdvanceSearchClock(.22f);
@@ -1022,6 +1030,7 @@ void AOrcenFighter::RunSearchTest()
         Patroller.bHeadingHome = true;
         Patroller.RouteRefresh = Patroller.PatrolPause = 0.f;
     }
+    OrcenTuning().AlertRadius = 1600.f;
     AOrcenFighter* Guard = Guards[1];
     // Take the south route around the pier while the patrollers cross to its west.
     Guard->SetActorLocation(PierStart);

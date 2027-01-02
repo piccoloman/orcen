@@ -61,14 +61,14 @@ namespace OrcenTrial
 }
 
 // South screen regression. The two sight samples and the first hidden sample
-// reconstruct the turn around the screen. From there only normal game ticks
-// decide how the acolyte reaches the report, looks around, and recruits help.
+// reconstruct the turn around the screen. Normal game ticks drive the
+// inspection and sweep, including the arrival of a staged late responder.
 void AOrcenFighter::RunPartyTest()
 {
     using namespace OrcenTrial;
     static FChecks QA{TEXT("PARTY")};
     static int32 Frame = 0, Id = 0, Seen = 0, Cells = 0, Added = 0;
-    static float Arrived = -1.f, FirstMove = -1.f, Called = -1.f, Joined = -1.f, Expired = -1.f;
+    static float Arrived = -1.f, FirstMove = -1.f, Assigned = -1.f, Joined = -1.f, Expired = -1.f;
     static bool bMonotone = true, bShared = true, bStayedLost = true, bWalked = false, bRecruitMoved = false;
     static FVector RecruitArrival;
     static const FVector Point(-716.592,-867.663,98.15), Escape(265.109,-657.720,0.);
@@ -102,7 +102,8 @@ void AOrcenFighter::RunPartyTest()
         QA.Check(!Lead->bHasContact && !Lead->HasSight(this) && Lead->LastSeenLocation().Equals(Point,.1),
             TEXT("crossing behind the screen freezes the report"));
         bCrouchedStance = true;
-        SetActorLocation(FVector(-2160,1450,98));
+        // Stay beyond sight even when the helper expands the sweep.
+        SetActorLocation(FVector(2130,1450,98));
         GetCharacterMovement()->StopMovementImmediately();
         Watch(GetWorld(),FVector(-425,-855,85));
         return;
@@ -165,23 +166,27 @@ void AOrcenFighter::RunPartyTest()
         }
         if (FirstMove > 0.f && Lead->SearchLeg == 0)
             bWalked |= FVector::DotProduct(Lead->GetActorLocation()-Point,Escape.GetSafeNormal2D()) > 150.;
-        if (Called < 0.f && Recruit->SearchPartyId() == Id)
+        if (Assigned < 0.f && FirstMove > 0.f && Time > FirstMove &&
+            Lead->GetDistanceTo(Recruit) <= OrcenTuning().AlertRadius)
         {
-            Called = Time;
-            UE_LOG(LogTemp,Display,TEXT("Party called %.2fs at %.1f cm"),Time,Lead->GetDistanceTo(Recruit));
-            QA.Check(FirstMove > 0.f && Time > FirstMove && Lead->GetDistanceTo(Recruit) <= OrcenTuning().AlertRadius+15.f,
-                TEXT("a moving patrol hears the call during the sweep"));
+            Assigned = Time;
+            Lead->CallNearby();
+            QA.Check(!Recruit->SearchPartyId(),TEXT("a passing patrol stays idle during a player sweep"));
+            Recruit->JoinSearch(Lead->Party);
             QA.Check(!Recruit->bFanningOut && Recruit->LastSeenLocation().Equals(Point,.1),
                 TEXT("a distant recruit approaches the report before the split"));
         }
         if (Joined < 0.f && Recruit->bFanningOut)
         {
             Joined = Time;
+            // Keep the pair in contact across the expanded sweep so this test
+            // measures accumulated coverage without an intentional split.
+            OrcenTuning().AlertRadius = 3000.f;
             RecruitArrival = Recruit->GetActorLocation();
             const double Distance = FMath::Min(FVector::Dist2D(RecruitArrival,Point),
                 FVector::Dist2D(Lead->GetActorLocation(),RecruitArrival));
             UE_LOG(LogTemp,Display,TEXT("Party joined %.2fs at %.1f cm"),Time,Distance);
-            QA.Check(Called > 0.f && Time > Called && Distance <= 235.,
+            QA.Check(Assigned > 0.f && Time > Assigned && Distance <= 235.,
                 TEXT("recruit reaches the report or leader before starting to search"));
             QA.Check(Recruit->SearchLeader() == Lead && !Recruit->bHasContact && Recruit->bFanningOut,
                 TEXT("recruit inherits the original leader and starts searching"));
@@ -269,6 +274,8 @@ void AOrcenFighter::RunBodyTest()
                 !Responder->bHasContact && !Responder->bRecognizedPlayer && Responder->LastKnown.Equals(BodyPoint,1.) &&
                 !Responder->SearchSecondsLeft() && Responder->GetDistanceTo(G[4]) < T.AlertRadius && !G[4]->SearchPartyId(),
                 TEXT("a local listener leads at the corpse without player knowledge or a patrol relay"));
+            // Enter earshot at the body after the priest has already called.
+            Place(G[3],{110,170,98},0.);
             Responder->SetActorTickEnabled(true);
             return;
         }
@@ -277,8 +284,9 @@ void AOrcenFighter::RunBodyTest()
             Responder->SearchSecondsLeft() >= T.SearchTime-.1f && !G[4]->SearchPartyId(),
             TEXT("the listener walks to the priest's report before inspection and the full sweep"));
 
-        Place(G[3],{110,170,98},0.);
-        Responder->CallNearby();
+        QA.Check(Responder->GetDistanceTo(G[3]) < T.AlertRadius && !G[3]->SearchPartyId(),
+            TEXT("the responder does not repeat the priest's call on arrival"));
+        G[3]->JoinSearch(Responder->Party);
         const int32 Incident = Responder->SearchPartyId();
         const float Remaining = Responder->SearchSecondsLeft();
         const FVector Goal = Responder->SearchDestination();
@@ -425,6 +433,8 @@ void AOrcenFighter::RunBodyTest()
         Observer->AdvanceSearchClock(5.f);
         Place(Caster,{-1075,0,98},80.);
         Observer->CallNearby();
+        QA.Check(!Caster->SearchPartyId(),TEXT("the caster can pass the pursuit sweep without receiving old reports"));
+        Caster->JoinSearch(Observer->Party);
         QA.Check(Caster->InvestigatedBodies.Contains(Acolyte) && !Caster->HasSeenBody(Acolyte),
             TEXT("late joiners inherit reports without inheriting a witness's memory"));
         Caster->NoticeBody(this);
@@ -488,7 +498,7 @@ void AOrcenFighter::RunBodyTest()
 }
 
 // The responding guard starts closer to the report than the witness. Two
-// incoming patrols cross call range after the first two guards split up.
+// staged responders exercise new sector assignments as they arrive.
 void AOrcenFighter::RunCoordinationTest()
 {
     using namespace OrcenTrial;
@@ -500,6 +510,7 @@ void AOrcenFighter::RunCoordinationTest()
     static FVector FreshPoint;
     static bool bFreshHeading = false, bSharedAgain = true;
     static FVector InitialGoal, RevisedGoal, RevisedHeading, PreviousLeadGoal;
+    static TArray<FVector> RevisedTargets;
     static FVector AtPause[5];
     static bool bConsistent = true, bStationary = true, bTurned = false, bMoved = false;
     if (++Frame < 4) return;
@@ -533,6 +544,15 @@ void AOrcenFighter::RunCoordinationTest()
         GetCharacterMovement()->DisableMovement();
         Watch(GetWorld(),Center,true);
         return;
+    }
+    // Keep the current formation connected as it expands. Return to
+    // short shouts for the separate witness and subsequent explicit rally.
+    if (!FreshWitnessId && Lead->bFanningOut && GroupSize >= 2 && Time-Start > 1.65f)
+    {
+        OrcenTuning().AlertRadius = GroupSize >= 3 ? 3500.f : 1400.f;
+        auto* Responder = G[GroupSize >= 3 ? 4 : 3];
+        if (GroupSize < 4 && !Responder->SearchPartyId() && Lead->GetDistanceTo(Responder) <= OrcenTuning().AlertRadius)
+            Responder->JoinSearch(Lead->Party);
     }
     if (Time > 55.f)
     {
@@ -621,6 +641,7 @@ void AOrcenFighter::RunCoordinationTest()
         {
             RevisedGoal = Reporter->SearchDestination();
             RevisedHeading = Reporter->InitialSearchHeading();
+            RevisedTargets = Reporter->SearchExpected;
             const FVector Other = G[3]->InitialSearchHeading();
             QA.Check(AtPause[ReporterId].X < -260. && AtPause[LeadId].X > 20.,
                 TEXT("both guards already moving apart before late arrival"));
@@ -635,7 +656,7 @@ void AOrcenFighter::RunCoordinationTest()
         }
         if (Members == 4)
         {
-            QA.Check(bTurned,TEXT("original witness physically entered its revised sector"));
+            QA.Check(bTurned,TEXT("original witness moved toward the revised sector and entered it or covered its targets"));
             int32 Mask = 0;
             bool bDirected = true;
             for (int32 I = 1; I <= 4; ++I)
@@ -676,10 +697,19 @@ void AOrcenFighter::RunCoordinationTest()
     if (GroupSize == 3 && Pause < 0.f)
     {
         const FVector Now = Reporter->GetActorLocation();
-        bMoved |= FVector::DotProduct(Now-AtPause[ReporterId],(RevisedGoal-AtPause[ReporterId]).GetSafeNormal2D()) > 140.;
-        bTurned |= bMoved && FVector::DotProduct((Now-Center).GetSafeNormal2D(),RevisedHeading) > .86;
+        const bool bOnAssignment = Reporter->SearchDestination().Equals(RevisedGoal,.1);
+        bMoved |= bOnAssignment &&
+            FVector::DotProduct(Now-AtPause[ReporterId],(RevisedGoal-AtPause[ReporterId]).GetSafeNormal2D()) > 140.;
+        // A route can finish early when the team has seen every point it was meant to check.
+        if (bMoved && !bTurned)
+        {
+            bTurned = FVector::DotProduct((Now-Center).GetSafeNormal2D(),RevisedHeading) > .86 ||
+                (!RevisedTargets.IsEmpty() && !RevisedTargets.ContainsByPredicate(
+                    [Lead](FVector Point) { return !Lead->SearchCellSeen(Point); }));
+        }
     }
     if (FullGroup < 0.f || Time - FullGroup < 1.f) return;
+    OrcenTuning().AlertRadius = 600.f;
     // Find an unobstructed sighting for a helper who is out of earshot of
     // the lead. Use the actual formation so frame-rate variation is harmless.
     const FVector Hideout = GetActorLocation();

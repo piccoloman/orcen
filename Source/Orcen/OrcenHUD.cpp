@@ -130,7 +130,7 @@ void AOrcenHUD::DrawHUD()
         if (OrcenTuning().bDebugOverlays && (Recognizing || (Confirmed && F->IsCalling())))
             RecognitionBars.Add(F);
         Bolt |= F->Kind == 4 && Windup;
-        if (!Healing && !Receiving && !Windup && !F->bAlerted && !F->bSearching && !F->IsListening() && Progress <= 0.f &&
+        if (!Healing && !Receiving && !Windup && !F->IsRunningToBell() && !F->bAlerted && !F->bSearching && !F->IsListening() && Progress <= 0.f &&
             FVector::DistSquared(F->GetActorLocation(), Hero->GetActorLocation()) > FMath::Square(1100.)) continue;
         // On a ladder an overhead label would cover the next climber.
         // Anchor the label beside the opponent's shoulder instead.
@@ -192,7 +192,7 @@ void AOrcenHUD::DrawHUD()
         FString Name = NameFor(*F);
         if (Investigating) Name += F->bFanningOut ? TEXT("  ??") : TEXT("  ?");
         if (F->bAlerted || Confirmed) Name += F->bHasContact ? TEXT("  !!") : TEXT("  !");
-        const TCHAR* Status = Healing ? TEXT("HEALING") : F->IsCalling() ? TEXT("CALLING") :
+        const TCHAR* Status = F->IsRunningToBell() ? TEXT("TO BELL") : Healing ? TEXT("HEALING") : F->IsCalling() ? TEXT("CALLING") :
             F->IsListening() ? TEXT("RESPONDING") : F->IsPriest() && F->SeekingGuards() ? TEXT("RALLYING") :
             F->IsBystanderRetaliating() ? TEXT("RETALIATING") : F->IsBystanderFleeing() ? TEXT("FLEEING") :
             F->IsBystanderSeekingHelp() ? TEXT("SEEKING HELP") : nullptr;
@@ -235,7 +235,9 @@ void AOrcenHUD::DrawHUD()
     Rect(30,28,285,63,Dark);
     Rect(30,28,3,63,Gold);
     const bool bHills = OrcenHills::Enabled();
-    Label(bHills ? TEXT("ABBEY   HILLS") : TEXT("THE   ABBEY"),47,35,Gold,1.1f);
+    if (Game && Game->HasBellRung())
+        Label(TEXT("BELL   /   HIGH ALERT"),47,35,Amber,1.1f);
+    else Label(bHills ? TEXT("ABBEY   HILLS") : TEXT("THE   ABBEY"),47,35,Gold,1.1f);
     Label(FString::Printf(TEXT("Guards remaining    %d / %d"),Living,Guards),47,61,Pearl);
     if (bHills && bVision)
     {
@@ -401,7 +403,20 @@ void AOrcenHUD::DrawHUD()
         Rect(239,H-136,86*Fraction,3,Amber);
     }
     if (bPlaying) Rect(W-516,H-126,486,98,Dark);
-    if (bPlaying && OnLadder)
+    if (bPlaying && Hero->IsUsingHideBox())
+    {
+        const bool bInside = Hero->Action == EOrcenAction::Hidden;
+        const bool bSeen = Hero->EntryWasSeen();
+        Label(TEXT("HIDING PLACE"),W-499,H-117,Gold,1.05f);
+        Label(bSeen ? TEXT("Entry spotted. You can still be hit.") :
+            bInside ? TEXT("You are out of sight.") : TEXT("You are visible while the lid is open."),
+            W-499,H-89,bSeen ? Amber : Pearl);
+        if (bInside)
+            Label(!Hero->CanExitHideBox() ? TEXT("Exit blocked") :
+                Pad ? TEXT("Y    Climb out") : TEXT("E    Climb out"),W-499,H-61,Gold);
+        else Rect(W-499,H-53,450*Hero->ActionProgress(),4,bSeen ? Amber : Gold);
+    }
+    else if (bPlaying && OnLadder)
     {
         // Height stays anchored to the same two ends when the player reverses.
         const float Height = Hero->LadderProgress(), Input = Hero->LadderInput();
@@ -463,7 +478,12 @@ void AOrcenHUD::DrawHUD()
         Rect(W/2-145,43,290,38,Dark);
         Label(TEXT("CASTER    /    INCOMING"),W/2,51,Amber,1.08f,true);
     }
-    if (bPlaying && !OnLadder)
+    if (bPlaying && Hero->AvailableHideBox())
+    {
+        Rect(W/2-144,H*.70f,288,42,Dark);
+        Label(Pad ? TEXT("Y   HIDE IN BOX") : TEXT("E   HIDE IN BOX"),W/2,H*.70f+9,Gold,1.17f,true);
+    }
+    else if (bPlaying && !OnLadder && !Hero->IsUsingHideBox())
     {
         const bool Counter = Hero->GetCounterTarget() != nullptr;
         const AOrcenFighter* Silent = Counter ? nullptr : Hero->GetStealthTarget();

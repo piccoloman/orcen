@@ -27,6 +27,8 @@ namespace OrcenCoverage
     {
         FVector Origin = FVector::ZeroVector;
         FVector Exit = FVector::ZeroVector;
+        // Each additional lead keeps a separate region at the shared radius.
+        TArray<FVector> AdditionalOrigins;
         TArray<FVector,TInlineAllocator<2>> Directions;
         TOptional<FVector> StairTrailExit;
         TOptional<bool> bGallery;

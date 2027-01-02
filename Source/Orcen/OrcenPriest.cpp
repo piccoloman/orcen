@@ -356,6 +356,9 @@ void AOrcenFighter::UpdatePriest(float Dt, AOrcenFighter* Player, bool bUnconfir
 
     // Only combatants are party members. The priest can follow a known
     // protector, but cannot claim a sector or become the next leader.
+    if (auto* Escort = PriestProtector(); Escort && Escort->IsAlive() && Escort->Party &&
+        GetDistanceTo(Escort) <= OrcenTuning().AlertRadius && !IsListening() && !bHasContact)
+        Priest.Incident = Escort->Party;
     const TSharedPtr<FOrcenSearchParty> Incident = Priest.Incident.Pin();
     AOrcenFighter* Best = nullptr;
     AOrcenFighter* Local = nullptr;
@@ -437,6 +440,11 @@ void AOrcenFighter::UpdatePriest(float Dt, AOrcenFighter* Player, bool bUnconfir
     }
     else
     {
+        if (bHeardBell && !bHasContact && !bUnconfirmedSight)
+        {
+            Priest.Goal = bHeadingHome ? Home : PatrolEnd;
+            return UpdatePatrol(Dt);
+        }
         Priest.Goal = Home;
         if (FVector::Dist(Pos,Home)>40.) GoTowards(Home,Dt,210.f);
         else if (bTurn) Face(bHasContact ? LastKnown-Pos : HomeFacing.Vector(),Dt);

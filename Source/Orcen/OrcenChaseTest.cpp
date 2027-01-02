@@ -84,6 +84,9 @@ void AOrcenFighter::RunChaseTest()
         Place(Above,{-264.,-960.,98.15},152.);
         Place(Ground,{-1389.,-635.,98.15},0.);
         Above->UpdateEnemy(.01f,this);
+        Check(!Ground->IsListening() && Above->SearchPartyId()!=Ground->SearchPartyId(),
+            TEXT("moving into earshot does not itself send a new sighting"));
+        Above->UpdatePartyCommunication(T.ChaseCallInterval);
         Check(Above->bHasContact && !Ground->HasSight(this) && Ground->IsListening() && Ground->LastKnown.Equals(First),
             TEXT("blind helper reacts to a fresh call while the tomb still blocks its view"));
         SetActorLocation(Later);
@@ -155,26 +158,37 @@ void AOrcenFighter::RunChaseTest()
     Ground->UpdateEnemy(.05f,this);
     Check(!Ground->bHasContact && Ground->IsSearchLeader(),TEXT("losing sight alone does not change leadership"));
     Heavy->UpdateEnemy(.6f,this);
-    Check(Heavy->IsSearchLeader() && Heavy->bHasContact && Heavy->SearchPartyId() == Chase &&
-        Ground->SearchLeader() == Heavy && !Ground->IsListening() && Ground->LastKnown.Equals(OldSpot) &&
-        Ground->SearchDestination().Equals(OldSpot),TEXT("new witness leads immediately without updating an unheard report"));
+    const int32 LocalChase = Heavy->SearchPartyId();
+    Check(Heavy->IsSearchLeader() && Heavy->bHasContact && LocalChase && LocalChase != Chase &&
+        Ground->IsSearchLeader() && !Ground->IsListening() && Ground->LastKnown.Equals(OldSpot) &&
+        Ground->SearchDestination().Equals(OldSpot),TEXT("new witness leads a separate pursuit without updating an unheard report"));
     Place(Ground,OldSpot,0.);
     Ground->UpdateEnemy(1.35f,this);
     Ground->UpdateEnemy(.3f,this);
-    Check(Heavy->IsSearchLeader() && Heavy->SearchPartyId() == Chase && Heavy->bHasContact &&
-        Ground->bInspecting && Ground->SearchPartyId() != Chase && Ground->LastKnown.Equals(OldSpot) &&
+    Check(Heavy->IsSearchLeader() && Heavy->SearchPartyId() == LocalChase && Heavy->bHasContact &&
+        Ground->bInspecting && Ground->SearchPartyId() == Chase && Ground->LastKnown.Equals(OldSpot) &&
         FVector::Dist(OldSpot,FarSpot) > OrcenVision::MaxRange(T) &&
-        !Ground->bCanCall && !G[1]->bAlerted && !G[1]->bSearching,
-        TEXT("an isolated former lead searches locally without relaying, while a witness continues the pursuit"));
+        !Ground->bCanCall && !G[1]->bSearching && !G[1]->SearchPartyId(),
+        TEXT("inspecting an old sighting leaves the nearby patrol alone"));
     Place(Heavy,{450.,0.,98.15},0.);
     Heavy->UpdateEnemy(.02f,this);
-    Check(Ground->SearchPartyId() == Chase && Ground->IsListening() && !Ground->bHasContact &&
+    Heavy->UpdatePartyCommunication(T.ChaseCallInterval);
+    Check(Ground->SearchPartyId() == Chase && Ground->IsListening() && Ground->LastKnown.Equals(OldSpot),
+        TEXT("a searcher keeps its own report while reacting to the periodic call"));
+    Ground->AdvanceChaseCall(T.ChaseReaction);
+    Check(Ground->SearchPartyId() == LocalChase && !Ground->IsListening() && !Ground->bHasContact &&
         Ground->LastKnown.Equals(FarSpot) && !Ground->bSearching && Ground->SearchCoverageCount() == 0,
-        TEXT("when back within earshot a fresh call reunites the pursuit"));
+        TEXT("after hearing the call the searcher rejoins the pursuit"));
     Ground->EndSearch();
+    G[1]->LeaveSearch();
     // This time the new leader loses sight before the former lead arrives.
     // Keep the other guards outside both call radii.
-    for (int32 I : {1,4,6,7}) Place(G[I],{-900.+I*220.,1900.,518.15},180.);
+    for (int32 I : {1,4,6,7})
+    {
+        // Ending a local search no longer clears the independent groups.
+        G[I]->LeaveSearch();
+        Place(G[I],{-900.+I*220.,1900.,518.15},180.);
+    }
     Place(Ground,{-1800.,0.,98.15},0.);
     Place(Heavy,{-300.,0.,98.15},0.);
     SetActorLocation(OldSpot);
@@ -188,9 +202,9 @@ void AOrcenFighter::RunChaseTest()
     SetActorLocation({-2200.,-1800.,98.15});
     Heavy->UpdateEnemy(.35f,this);
     Ground->UpdateEnemy(.2f,this);
-    Check(Heavy->IsSearchLeader() && Heavy->bInspecting && Heavy->SearchPartyId() == Second &&
+    Check(Heavy->IsSearchLeader() && Heavy->bInspecting && Heavy->SearchPartyId() != Second &&
         Heavy->LastKnown.Equals(FarSpot) && Ground->bAlerted && !Ground->bSearching &&
-        Ground->SearchPartyId() != Second && !Ground->IsListening() && Ground->LastKnown.Equals(OldSpot) &&
+        Ground->SearchPartyId() == Second && !Ground->IsListening() && Ground->LastKnown.Equals(OldSpot) &&
         Ground->SearchDestination().Equals(OldSpot) && !Ground->GetPendingMovementInputVector().IsNearlyZero(),
         TEXT("starting the new sweep leaves a distant former lead en route to its own observation"));
     Ground->EndSearch();
@@ -224,11 +238,12 @@ void AOrcenFighter::RunChaseTest()
             bNearby ? TEXT("the first arrival follows the movement its nearby teammate saw") :
                 TEXT("a distant witness cannot silently correct the inspector's estimate"));
         Heavy->EndSearch();
+        Ground->LeaveSearch();
     }
 
     // Feed the same 26 seconds of approach time to a pinned leader and a
     // helper making slow, steady progress. Both lose sight on the first step.
-    Place(Ground,{-950.,0.,98.15},0.);
+    Place(Ground,{-300.,0.,98.15},0.);
     Place(Heavy,{1250.,0.,98.15},180.);
     SetActorLocation(Report);
     Ground->Alert(this);
@@ -262,7 +277,7 @@ void AOrcenFighter::RunChaseTest()
     auto* Idle = G[4];
     auto* Far = G[6];
     Place(Ground,{-120.,0.,98.15},180.);
-    Heavy->CallNearby();
+    Ground->JoinSearch(Heavy->Party);
     Ground->UpdateEnemy(.05f,this);
     Heavy->RecordSearchCoverage(.12f);
     const float Left = Heavy->SearchSecondsLeft();
@@ -286,7 +301,8 @@ void AOrcenFighter::RunChaseTest()
         Idle->IsListening() && Relay->ReportSourceId() == 3 && Idle->ReportSourceId() == 3 &&
         Relay->SearchPartyId() == Fresh && Idle->SearchPartyId() == Fresh,
         TEXT("the departing leader calls only the nearby searcher and patrol into a new pursuit"));
-    Check(Ground->IsSearchLeader() && Ground->SearchPartyId() == LongChase && Ground->bFanningOut &&
+    const int32 Separated = Ground->SearchPartyId();
+    Check(Ground->IsSearchLeader() && Separated && Separated != LongChase && Ground->bFanningOut &&
         Ground->LastKnown.Equals(Report) && Ground->SearchCoverageCount() > 0 && Ground->SearchSecondsLeft() == Left,
         TEXT("the distant helper inherits the old search map and deadline without receiving the sighting"));
     const FVector Moved(580.,0.,98.15);
@@ -298,7 +314,7 @@ void AOrcenFighter::RunChaseTest()
     Relay->UpdateEnemy(T.ChaseReaction-.01f,this);
     Idle->UpdateEnemy(T.ChaseReaction,this);
     Idle->CallNearby();
-    Check(Relay->IsListening() && !Ground->IsListening() && Ground->SearchPartyId() == LongChase &&
+    Check(Relay->IsListening() && !Ground->IsListening() && Ground->SearchPartyId() == Separated &&
         !Idle->IsListening() && !Far->SearchPartyId() && !Far->bAlerted,
         TEXT("no early second hop and no patrol relay after its reaction completes"));
     Relay->UpdateEnemy(.01f,this);

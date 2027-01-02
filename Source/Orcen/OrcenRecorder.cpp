@@ -164,6 +164,8 @@ namespace
                 F.bSprinting, F.Stamina, F.MaxStamina, F.bExhausted);
             if (F.Kind)
             {
+                if (F.IsRunningToBell()) S += TEXT(",\"bell_run\":1");
+                if (F.bHeardBell) S += TEXT(",\"heard_bell\":1,\"secondary_patrol\":1");
                 // Keep requested movement separate from measured velocity. A guard
                 // pushing against cover can still have a nonzero steering vector.
                 const FVector Steering = F.GetLastMovementInputVector();
@@ -288,6 +290,8 @@ namespace
                 S += FString::Printf(TEXT(",\"ladder_progress\":%.4f,\"ladder_input\":%.4f,\"ladder_blocked\":%d,")
                     TEXT("\"ladder_attack_direction\":%d,\"ladder_attack_progress\":%.4f"),
                     F.LadderProgress(), F.LadderInput(), F.LadderBlocked(), F.LadderAttackDirection(), F.LadderAttackProgress());
+            if (F.IsUsingHideBox())
+                S += FString::Printf(TEXT(",\"box_progress\":%.4f,\"entry_seen\":%d"), F.HideBoxProgress(),F.EntryWasSeen());
             if (F.IsClimbing()) S += FString::Printf(TEXT(",\"climb_target\":%s"), *Vec(F.ClimbTarget()));
             S += TEXT("}");
         }

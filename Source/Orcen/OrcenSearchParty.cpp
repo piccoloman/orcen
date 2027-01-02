@@ -1,5 +1,6 @@
-#include "OrcenFighter.h"
+#include "OrcenSearchParty.h"
 #include "OrcenArena.h"
+#include "OrcenGameMode.h"
 #include "OrcenHills.h"
 #include "OrcenRecorder.h"
 #include "OrcenSearchCoverage.h"
@@ -7,57 +8,6 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
-
-// Only guards hold strong references. The reported actor has a weak lookup for
-// independent witnesses. A level change discards all parties and body memories.
-struct FOrcenSearchParty
-{
-    int32 Id = 0;
-    uint64 SweepSighting = 0;
-    TArray<TWeakObjectPtr<AOrcenFighter>> Members; // current leader, then helpers
-    TWeakObjectPtr<AOrcenFighter> Subject;
-    TWeakObjectPtr<AOrcenFighter> Body;
-    TWeakObjectPtr<AOrcenFighter> Messenger;
-    FVector Point = FVector::ZeroVector;
-    FVector Approach = FVector::ZeroVector;
-    FVector Direction = FVector::ForwardVector;
-    OrcenCoverage::FSearchArea Area;
-    float Remaining = 0.f, BaseRadius = 0.f, Radius = 0.f;
-    float CoordinationRemaining = 0.f;
-    float ExtraSearchTime = 0.f; // Discoveries before the first inspection.
-    bool bIsolated = false;
-
-    AOrcenFighter* Leader() const
-    {
-        for (const auto& Member : Members)
-            if (Member.IsValid() && Member->IsAlive()) return Member.Get();
-        return nullptr;
-    }
-
-    // Give every guard one solo search area's worth of ground. Only the
-    // radius changes with the roster. The time budget is shared.
-    float TeamRadius() const
-    {
-        int32 Count = 0;
-        for (const auto& Member : Members)
-            if (Member.IsValid() && Member->IsAlive() && Member->bFanningOut) ++Count;
-        return BaseRadius * FMath::Sqrt(float(Count));
-    }
-
-    bool HearsMessenger(const AOrcenFighter* Listener) const
-    {
-        return Messenger.IsValid() && Messenger->IsAlive() && Messenger->bHasContact &&
-            !Messenger->IsHeld() && Listener->GetDistanceTo(Messenger.Get()) <= OrcenTuning().AlertRadius;
-    }
-
-    bool HasWitness() const
-    {
-        for (const auto& Member : Members)
-            if (Member.IsValid() && Member->IsAlive() &&
-                (Member->bHasContact || HearsMessenger(Member.Get()))) return true;
-        return false;
-    }
-};
 
 AOrcenFighter* AOrcenFighter::SearchLeader() const
 {
@@ -110,7 +60,6 @@ void AOrcenFighter::ResetSweep()
 {
     if (Glimpse.Remaining > 0.f) ActivePassage = 0;
     Glimpse = {};
-    ChaseCall = {};
     ReportProgress = {};
     CallCue = 0.f;
     bSearching = bFanningOut = bScanning = bInspecting = bCoordinating = false;
@@ -147,10 +96,25 @@ void AOrcenFighter::PromoteWitness()
     OrcenRecorder::Event(TEXT("search_leader"), *Party->Members[0].Get(), Lead, Party->Id);
 }
 
-void AOrcenFighter::LeaveSearch(bool bStranded)
+void AOrcenFighter::ClearPursuitReport()
 {
     MotionSighting = 0;
     StairTrailExit.Reset();
+    ChaseCall = {};
+    bHasContact = false;
+    TimeUnseen = 0.f;
+}
+
+void AOrcenFighter::LeaveSearch(bool bStranded)
+{
+    ChangeParty(nullptr,bStranded);
+    ClearPursuitReport();
+}
+
+// Moving between groups leaves the fighter's own observations intact.
+// Only accepting a different report should replace them.
+void AOrcenFighter::ChangeParty(TSharedPtr<FOrcenSearchParty> Next, bool bStranded)
+{
     RepositionLeft = 0.f;
     CombatStep = {};
     MeleeInspectionLeft = 0.f;
@@ -207,9 +171,68 @@ void AOrcenFighter::LeaveSearch(bool bStranded)
             if (Lead->bFanningOut && bFanningOut) Lead->CoordinateSectors(bWasLeader);
         }
     }
-    bAlerted = bHasContact = bCanCall = false;
-    TimeUnseen = 0.f;
     ResetSweep();
+    PartyExchanges.Reset();
+    PartyCallElapsed = 0.f;
+    Party = MoveTemp(Next);
+    bSearching = IsBodySearch();
+    bAlerted = Party && !bSearching;
+    if (!Party) return;
+    Party->Members.Add(this);
+    // Exchange past discoveries when groups meet. A late recruit can bring
+    // news of an old investigation, but only a fresh sighting earns time.
+    if (IsBodySearch()) InvestigatedBodies.Add(Party->Body);
+    for (const auto& Member : Party->Members)
+        if (Member.IsValid() && Member.Get() != this && GetDistanceTo(Member.Get()) <= OrcenTuning().AlertRadius)
+        {
+            InvestigatedBodies.Append(Member->InvestigatedBodies);
+            Member->InvestigatedBodies.Append(InvestigatedBodies);
+        }
+}
+
+void AOrcenFighter::BroadcastBellAlarm(AOrcenFighter& Player)
+{
+    const auto* Game = GetWorld()->GetAuthGameMode<AOrcenGameMode>();
+    // The sound supplies a destination, never a sighting. Reuse the
+    // current pursuit so witnesses and listeners keep their own reports.
+    const auto Pursuit = PursuitFor(&Player,false);
+    Pursuit->Point = Pursuit->Approach = Game->BellPoint();
+    Pursuit->Direction = GetActorForwardVector();
+
+    for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
+    {
+        if (!It->Kind || !It->IsAlive()) continue;
+        It->bRunningToBell = false;
+        It->BellPullProgress = 0.f;
+        It->bHeardBell = true;
+        It->UseSecondaryPatrol();
+        It->RecognitionMultiplier = FMath::Max(1.f,Game->BellRecognitionMultiplier);
+        It->bKnowsPlayerThreat = true;
+        if (It->IsBystander())
+        {
+            It->BystanderState.bSeekingHelp = false;
+            if (*It != this) continue;
+        }
+
+        // A priest or civilian can carry a personal observation without
+        // holding a pursuit slot. Keep existing player searches local too.
+        const bool bKeepReport = It->bHasContact || It->IsListening() ||
+            (It->Party && !It->IsBodySearch()) || It->Priest.bPlayerReport ||
+            (It->IsBystander() && It->bRecognizedPlayer);
+        if (It->IsPriest())
+        {
+            It->StopHealing();
+            It->Priest = {};
+        }
+        // Existing local chases keep their own leaders and their own reports.
+        if (It->Party && It->Party->IsPursuit()) continue;
+        if (bKeepReport) It->ChangeParty(Pursuit);
+        else It->JoinSearch(Pursuit);
+    }
+    // The ringer starts in charge. Normal witness promotion takes over
+    // as soon as a guard confirms sight.
+    Pursuit->Members.Swap(0,Pursuit->Members.IndexOfByKey(this));
+    SplitDisconnectedParty();
 }
 
 void AOrcenFighter::EndSearch()
@@ -231,35 +254,23 @@ void AOrcenFighter::EndSearch()
 void AOrcenFighter::JoinSearch(TSharedPtr<FOrcenSearchParty> Incident, bool bBatch, bool bReport)
 {
     if (Party == Incident) return;
-    LeaveSearch();
-    Party = MoveTemp(Incident);
-    Party->Members.Add(this);
+    ChangeParty(MoveTemp(Incident));
+    ClearPursuitReport();
     LastKnown = Party->Point;
     ApproachPoint = Party->Approach;
     SearchHeading = Party->Direction;
-    // Exchange past discoveries when groups meet. A late recruit can bring
-    // news of an old investigation, but only a fresh sighting earns time.
-    if (IsBodySearch()) InvestigatedBodies.Add(Party->Body);
-    for (const auto& Member : Party->Members)
-        if (Member.IsValid() && Member.Get() != this)
-        {
-            InvestigatedBodies.Append(Member->InvestigatedBodies);
-            Member->InvestigatedBodies.Append(InvestigatedBodies);
-        }
     if (Party->Remaining > 0.f && !bReport)
     {
         PrepareSector();
         if (bFanningOut && !bBatch) SearchLeader()->CoordinateSectors();
-        return;
     }
-    bSearching = IsBodySearch();
-    bAlerted = !bSearching;
 }
 
 // Snapshot the approach while the subject is visible. Neither a confirmed
 // report nor a glimpse follows the player after losing sight.
 static FVector ObservedApproach(const AOrcenFighter& Player)
 {
+    if (Player.IsUsingHideBox()) return Player.HideBoxApproach();
     FVector Point = Player.GetActorLocation();
     if (OrcenHills::Enabled()) return OrcenCoverage::OnHillGround(Point);
     if (Player.IsOnLadder())
@@ -301,16 +312,26 @@ static TOptional<FVector> ObservedStairExit(const AOrcenFighter& Player, FVector
     return Travel > 0. ? OrcenGallery::StairTop(Side) : OrcenGallery::StairFoot(Side);
 }
 
-TSharedPtr<FOrcenSearchParty> AOrcenFighter::PursuitFor(AOrcenFighter* Player)
+TSharedPtr<FOrcenSearchParty> AOrcenFighter::PursuitFor(AOrcenFighter* Player, bool bLocalCall)
 {
-    auto Live = Player->ActiveReportWeak.Pin();
-    if (Live && Live->Remaining <= 0.f) return Live;
-    // A sighting starts a pursuit alongside any existing sweeps. Only
-    // witnesses and guards who actually hear the news change rosters.
+    if (Party && Party->IsPursuit()) return Party;
+    // A new witness may coordinate with a pursuer in earshot. Accepting
+    // their position is a separate, delayed decision in HearChaseCall.
+    if (bLocalCall)
+    {
+        for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
+        {
+            if (*It == this || !It->IsGuard() || !It->IsAlive() || It->IsHeld() || !It->Party ||
+                !It->Party->IsPursuit() || It->Party->Player != Player ||
+                GetDistanceTo(*It) > OrcenTuning().AlertRadius) continue;
+            It->SplitDisconnectedParty();
+            if (IsGuard() && !IsPriest()) RecordCall(*It,Player->GetActorLocation());
+            return It->Party;
+        }
+    }
     auto Pursuit = MakeShared<FOrcenSearchParty>();
     Pursuit->Id = Player->NextPartyId++;
-    Pursuit->Subject = Player;
-    Player->ActiveReportWeak = Pursuit;
+    Pursuit->Player = Player;
     return Pursuit;
 }
 
@@ -350,7 +371,6 @@ void AOrcenFighter::DeliverBystanderReport(AOrcenFighter* Player, bool bRequeste
         (!bRequested && bBystanderReportDelivered) || BystanderReportTime < 0. ||
         GetWorld()->GetTimeSeconds()-BystanderReportTime > BystanderReportLifetime) return;
 
-    const auto Live = Player->ActiveReportWeak.Pin();
     bool bInformedGuardNearby = false;
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
     {
@@ -364,12 +384,12 @@ void AOrcenFighter::DeliverBystanderReport(AOrcenFighter* Player, bool bRequeste
             (Listener->bAlerted || Listener->bSearching || Listener->IsListening()) &&
             FMath::Abs(Listener->GetActorLocation().Z-GetActorLocation().Z) <= 120.;
         if (bPriest && Listener->SeekingGuards() && !Listener->Priest.bBodyRally) continue;
-        const bool bFirst = !Live || Live->Remaining > 0.f ||
-            (bPriest ? Listener->Priest.Incident.Pin() : Listener->Party) != Live;
+        const auto Local = bPriest ? Listener->Priest.Incident.Pin() : Listener->Party;
+        const bool bFirst = !Local || !Local->IsPursuit();
         if (!Listener->CanHearReport(*this,bFirst)) continue;
         // A listener starts the pursuit. The caller stays a civilian and
         // contributes only the sighting saved at the time of observation.
-        CallNearby(PursuitFor(Player),true);
+        CallNearby(PursuitFor(Player),ECall::Relay);
         bBystanderReportDelivered = true;
         return;
     }
@@ -402,6 +422,7 @@ void AOrcenFighter::AskBystander(AOrcenFighter* Player)
 void AOrcenFighter::Alert(AOrcenFighter* Player)
 {
     if (!IsGuard()) return;
+    SplitDisconnectedParty();
     bKnowsPlayerThreat = true;
     Sighting = ++Player->Sighting;
     const bool bNewContact = !bAlerted;
@@ -432,6 +453,7 @@ void AOrcenFighter::Alert(AOrcenFighter* Player)
     }
     if (IsPriest())
     {
+        if (Party) LeaveSearch();
         LastKnown = Seen;
         ApproachPoint = Approach;
         StairTrailExit = StairExit;
@@ -451,6 +473,7 @@ void AOrcenFighter::Alert(AOrcenFighter* Player)
             OrcenRecorder::Event(TEXT("alert"), *this, Player);
         }
         RelayPriestReport(Player);
+        if (!bContinuous) BeginBellRun();
         return;
     }
     const bool bReacquired = bSearching;
@@ -474,7 +497,10 @@ void AOrcenFighter::Alert(AOrcenFighter* Player)
     if (bReacquired) OrcenRecorder::Event(TEXT("search_reacquired"), *this, Player, Party->Id);
     else if (bNewContact) OrcenRecorder::Event(TEXT("alert"), *this, Player);
     PromoteWitness();
-    CallNearby();
+    CallNearby(Party,bContinuous ? ECall::Continuous : ECall::Alert);
+    // Only a fresh personal confirmation can start a run. A call can
+    // recruit a listener into the pursuit without supplying that sighting.
+    if (!bContinuous) BeginBellRun();
 }
 
 void AOrcenFighter::RelayPriestReport(AOrcenFighter* Player)
@@ -517,6 +543,7 @@ void AOrcenFighter::HearChaseCall(AOrcenFighter* Speaker, bool bFirst, bool bRel
     MeleeInspectionLeft = 0.f;
     const FOrcenTuning& T = OrcenTuning();
     Sighting = Speaker->Sighting;
+    ChaseCall.IncomingPartyId = 0;
     ChaseCall.bRelay = bRelay;
     ChaseCall.Speaker = Speaker;
     ChaseCall.SourceId = Speaker->GuardId;
@@ -553,6 +580,28 @@ void AOrcenFighter::AdvanceChaseCall(float Dt)
     ChaseCall.Remaining -= Dt;
     if (ChaseCall.Remaining > UE_KINDA_SMALL_NUMBER) return;
     ChaseCall.Remaining = 0.f;
+    // A routine update to another group is a spoken snapshot. The
+    // listener finishes reacting before changing jobs or passing it on.
+    if (ChaseCall.IncomingPartyId && Party && Party->Player.IsValid())
+    {
+        auto* Speaker = ChaseCall.Speaker.Get();
+        if (Speaker && Speaker->IsAlive() && !Speaker->IsHeld() &&
+            Speaker->SearchPartyId() == ChaseCall.IncomingPartyId &&
+            GetDistanceTo(Speaker) <= OrcenTuning().AlertRadius)
+        {
+            Speaker->SplitDisconnectedParty();
+            if (Speaker->Party != Party) ChangeParty(Speaker->Party);
+        }
+        else
+        {
+            // The shout was audible, but the speaker can no longer
+            // exchange plans. Follow only the position already heard.
+            auto* Player = Party->Player.Get();
+            ChangeParty(nullptr);
+            ChangeParty(PursuitFor(Player,false));
+        }
+        ChaseCall.IncomingPartyId = 0;
+    }
     if (IsCheckingLadderSound()) Glimpse = {};
     ReportProgress = {};
     LastKnown = SearchGoal = ChaseCall.Point;
@@ -574,32 +623,25 @@ void AOrcenFighter::AdvanceChaseCall(float Dt)
         // just heard. The caller may have moved, lost contact or died.
         ChaseCall.bRelay = false;
         OrcenRecorder::Event(TEXT("chase_relay"), *this, ChaseCall.Speaker.Get(), Sighting);
-        CallNearby(Party,true);
+        CallNearby(Party,ECall::Relay);
     }
     // The lead may have reached the report during the reaction. Finish
     // hearing (and any onward shout) before accepting a sweep assignment.
     if (Party && Party->Remaining > 0.f)
     {
         const float Cue = CallCue;
-        if (NeedsSeparateReport()) IsolateReport();
-        else
-        {
-            PrepareSector();
-            if (bFanningOut) SearchLeader()->CoordinateSectors();
-        }
+        PrepareSector();
+        if (bFanningOut) SearchLeader()->CoordinateSectors();
         CallCue = Cue;
     }
 }
 
-void AOrcenFighter::CallNearby(TSharedPtr<FOrcenSearchParty> Incident, bool bRelay)
+void AOrcenFighter::CallNearby(TSharedPtr<FOrcenSearchParty> Incident, ECall Call)
 {
     if (!Incident) Incident = Party;
-    if (!Incident || Incident->bIsolated || !IsAlive()) return;
-    if (IsBodySearch() && BodyCallFrame == GFrameCounter) return;
-    const bool bReport = bRelay || bHasContact || (SeekingGuards() && Incident->Remaining <= 0.f);
-    if (!bReport && !bFanningOut && !SeekingGuards()) return;
+    if (!Incident || !IsAlive()) return;
+    if (Call != ECall::Relay && !bHasContact && !(SeekingGuards() && Incident->IsPursuit())) return;
     const FOrcenTuning& T = OrcenTuning();
-    bool bChanged = false;
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
     {
         AOrcenFighter* Ally = *It;
@@ -607,50 +649,65 @@ void AOrcenFighter::CallNearby(TSharedPtr<FOrcenSearchParty> Incident, bool bRel
             GetDistanceTo(Ally) > T.AlertRadius) continue;
         const bool bPriest = Ally->IsPriest();
         const bool bFirst = (bPriest ? Ally->Priest.Incident.Pin() : Ally->Party) != Incident;
-        if (bPriest && Ally->SeekingGuards() && !(bReport && Ally->Priest.bBodyRally)) continue;
-        if (bReport)
+        if (bPriest && Ally->SeekingGuards() && !Ally->Priest.bBodyRally) continue;
+        const bool bEncounter = bFirst && Ally->Party && !bPriest;
+        if ((Call == ECall::Continuous && bEncounter) ||
+            (Call == ECall::Periodic && !bEncounter)) continue;
+        if (!Ally->CanHearReport(*this,bFirst)) continue;
+        // Eligibility belongs to the listener's old job, before joining
+        // this pursuit clears its sweep. Travelling recruits cannot chain.
+        const bool bPassOn = Ally->bFanningOut && !bPriest;
+        if (bPriest)
         {
-            if (!Ally->CanHearReport(*this,bFirst)) continue;
-            // Eligibility belongs to the listener's old job, before joining
-            // this pursuit clears its sweep. Travelling recruits cannot chain.
-            const bool bPassOn = Ally->bFanningOut && !bPriest;
-            if (bPriest)
-            {
-                Ally->Priest.bBodyRally = Ally->Priest.bStartBodyRally = Ally->Priest.bPending = false;
-                Ally->Priest.bPlayerReport = false;
-                Ally->Priest.Incident = Incident;
-                Ally->bAlerted = true;
-                Ally->bSearching = false;
-            }
-            else if (bFirst) Ally->JoinSearch(Incident,true,true);
-            Ally->HearChaseCall(this,bFirst,bPassOn);
-            if (!bFirst) continue;
+            if (Ally->Party) Ally->LeaveSearch();
+            Ally->Priest.bBodyRally = Ally->Priest.bStartBodyRally = Ally->Priest.bPending = false;
+            Ally->Priest.bPlayerReport = false;
+            Ally->Priest.Incident = Incident;
+            Ally->bAlerted = true;
+            Ally->bSearching = false;
+        }
+        // A returning pursuer still has a destination during the
+        // reaction pause. Only a new recruit needs the point immediately.
+        const bool bUpdating = !bPriest && Ally->Party && Ally->Party->IsPursuit();
+        if (Call != ECall::Periodic && !bPriest && bFirst)
+        {
+            if (bUpdating) Ally->ChangeParty(Incident);
+            else Ally->JoinSearch(Incident,true,true);
+        }
+        Ally->HearChaseCall(this,bFirst && !bUpdating && Call != ECall::Periodic,bPassOn);
+        if (Call == ECall::Periodic) Ally->ChaseCall.IncomingPartyId = Incident->Id;
+        if (!bFirst) continue;
+        RecordCall(Ally,LastKnown);
+    }
+}
+
+// Only a new observation can bring idle guards into a sweep. Existing
+// groups exchange their plans separately on the normal communication clock.
+void AOrcenFighter::CallForBody(AOrcenFighter* Body, FVector Point)
+{
+    bool bChanged = false;
+    for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
+    {
+        AOrcenFighter* Ally = *It;
+        if (!Ally->IsGuard() || Ally == this || !Ally->IsAlive() || Ally->IsHeld() ||
+            GetDistanceTo(Ally) > OrcenTuning().AlertRadius || Ally->Party || Ally->bAlerted ||
+            Ally->IsListening() || Ally->InvestigatedBodies.Contains(Body) ||
+            (Party->SweepSighting && Party->SweepSighting < Ally->Sighting)) continue;
+        if (Ally->IsPriest())
+        {
+            if (Ally->SeekingGuards() || Ally->Priest.Incident.IsValid()) continue;
+            Ally->Priest.Incident = Party;
+            Ally->Priest.bPlayerReport = false;
+            Ally->InvestigatedBodies.Add(Body);
         }
         else
         {
-            // A routine sector invitation must not pull a witness or
-            // listener back into the old sweep, or merge competing sweeps.
-            if (!bFirst || Ally->bAlerted || Ally->IsListening() || Ally->Party ||
-                (bPriest && Ally->Priest.Incident.IsValid())) continue;
-            if (IsBodySearch() && Ally->InvestigatedBodies.Contains(Party->Body)) continue;
-            if (Incident->SweepSighting && Incident->SweepSighting < Ally->Sighting) continue;
-            if (bPriest)
-            {
-                Ally->Priest.Incident = Incident;
-                Ally->Priest.bPlayerReport = false;
-                if (Incident->Body.IsValid()) Ally->InvestigatedBodies.Add(Incident->Body);
-                else Ally->LastKnown = LastKnown;
-            }
-            else
-            {
-                Ally->JoinSearch(Incident, true);
-                bChanged |= Ally->bFanningOut;
-            }
+            Ally->JoinSearch(Party,true);
+            bChanged |= Ally->bFanningOut;
         }
-        RecordCall(Ally,LastKnown);
+        RecordCall(Ally,Point,Body);
     }
-    if (bChanged && Incident->Remaining > 0.f)
-        if (AOrcenFighter* Lead = Incident->Leader()) Lead->CoordinateSectors();
+    if (bChanged) SearchLeader()->CoordinateSectors();
 }
 
 void AOrcenFighter::RecordCall(AOrcenFighter* Ally, FVector Point, AOrcenFighter* Body)
@@ -665,7 +722,6 @@ void AOrcenFighter::RecordCall(AOrcenFighter* Ally, FVector Point, AOrcenFighter
 void AOrcenFighter::NoticeBody(AOrcenFighter* Player, bool bObserveOnly)
 {
     if (!IsGuard()) return;
-    const FVector Eye = GetActorLocation() + FVector(0., 0., bCrouchedStance ? OrcenCover::CrouchedEyeOffset : 50.);
     for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
     {
         AOrcenFighter* Body = *It;
@@ -675,13 +731,7 @@ void AOrcenFighter::NoticeBody(AOrcenFighter* Player, bool bObserveOnly)
         const bool bInvestigate = !bObserveOnly && !IsPriest() && !InvestigatedBodies.Contains(Body);
         const bool bFirstSight = !HasSeenBody(Body);
         if (!bFirstSight && !bInvestigate) continue;
-        const FVector Delta = Body->GetActorLocation() - GetActorLocation();
-        if (!OrcenVision::Evaluate(GetActorForwardVector(),Delta).bFocused) continue;
-        // A fallen guard is close to the floor and cannot be seen over a tomb.
-        FCollisionQueryParams Params(SCENE_QUERY_STAT(OrcenBodyVision), false, this);
-        for (TActorIterator<AOrcenFighter> Other(GetWorld()); Other; ++Other) Params.AddIgnoredActor(*Other);
-        const FVector Chest = Body->GetActorLocation() - FVector(0., 0., 70.);
-        if (GetWorld()->LineTraceTestByChannel(Eye, Chest, ECC_Visibility, Params)) continue;
+        if (!CanSeeCasualty(*Body)) continue;
         if (bFirstSight)
         {
             SeenBodies.Add(Body);
@@ -701,13 +751,16 @@ void AOrcenFighter::NoticeBody(AOrcenFighter* Player, bool bObserveOnly)
     if (IsPriest() && (!bObserveOnly || bHasContact)) ReportBodies(Player);
 }
 
-void AOrcenFighter::InvestigateBody(AOrcenFighter* Player, AOrcenFighter* Body, FVector Point)
+void AOrcenFighter::InvestigateBody(AOrcenFighter* Player, AOrcenFighter* Body, FVector Point, bool bReported)
 {
     const FOrcenTuning& T = OrcenTuning();
+    if (InvestigatedBodies.Contains(Body)) return;
     if (Party)
     {
-        // Absorb the discovery without changing anyone's report,
-        // bearings or coverage. During pursuit the clock hasn't begun.
+        SplitDisconnectedParty();
+        // A new death adds time once. Only body investigations add a site.
+        if (IsBodySearch() && !Party->Point.Equals(Point,1.))
+            Party->Area.AdditionalOrigins.AddUnique(Point);
         const float Extra = T.SearchTime / 3.f;
         if (Party->Remaining > 0.f) Party->Remaining += Extra;
         else Party->ExtraSearchTime += Extra;
@@ -717,20 +770,31 @@ void AOrcenFighter::InvestigateBody(AOrcenFighter* Player, AOrcenFighter* Body, 
             Member->InvestigatedBodies.Add(Body);
             if (Party->Remaining > 0.f) Member->SearchRemaining = Party->Remaining;
         }
+        if (IsBodySearch() && SearchLeader()->bFanningOut) SearchLeader()->CoordinateSectors();
         OrcenRecorder::Event(TEXT("search_extended"), *this, Body, Extra);
+        if (!bReported && Party->Remaining > 0.f) CallForBody(Body,Point);
         return;
     }
     // Guards outside the party still need to see or hear a report.
-    TSharedPtr<FOrcenSearchParty> Incident = Body->ActiveReportWeak.Pin();
+    TSharedPtr<FOrcenSearchParty> Incident;
+    for (TActorIterator<AOrcenFighter> It(GetWorld()); It; ++It)
+    {
+        if (!It->IsAlive() || It->IsHeld() || !It->Party || It->Party->Body != Body ||
+            GetDistanceTo(*It) > T.AlertRadius) continue;
+        Incident = It->Party;
+        if (!bReported) RecordCall(*It,Point,Body);
+        break;
+    }
     if (!Incident)
     {
         Incident = MakeShared<FOrcenSearchParty>();
         Incident->Id = Player->NextPartyId++;
         Incident->Body = Body;
+        Incident->bCallOnInspection = !bReported;
         Incident->Point = Point;
         Incident->Approach = OrcenHills::Enabled() ? OrcenCoverage::OnHillGround(Point) : Point;
         Incident->Direction = (Incident->Point - GetActorLocation()).GetSafeNormal2D();
-        Body->ActiveReportWeak = Incident;
+        Incident->Player = Player;
     }
     JoinSearch(Incident);
     OrcenRecorder::Event(TEXT("body_found"), *this, Body, Incident->Id);
@@ -762,23 +826,18 @@ void AOrcenFighter::ReportBodies(AOrcenFighter* Player)
         AOrcenFighter* Body = Report.Body.Get();
         if (!Body || InvestigatedBodies.Contains(Body)) continue;
         InvestigatedBodies.Add(Body);
-        // Active responders absorb the news in their own parties. An
-        // answered report mustn't start a second trip for idle bystanders.
+        // A fresh report can reach patrols even alongside an active search.
+        // A guard who already knows this death can acknowledge it instead.
         const bool bAnswered = Listeners.ContainsByPredicate([Body](const AOrcenFighter* Guard)
         {
-            return Guard->Party || Guard->InvestigatedBodies.Contains(Body);
+            return Guard->InvestigatedBodies.Contains(Body);
         });
         for (AOrcenFighter* Guard : Listeners)
         {
             if (Guard->InvestigatedBodies.Contains(Body)) continue;
-            if (!Guard->Party && bAnswered && !Body->ActiveReportWeak.IsValid())
+            if (!Guard->Party && bAnswered)
                 Guard->InvestigatedBodies.Add(Body);
-            else
-            {
-                const bool bNew = !Guard->Party;
-                Guard->InvestigateBody(Player,Body,Report.Point);
-                if (bNew) Guard->BodyCallFrame = GFrameCounter;
-            }
+            else Guard->InvestigateBody(Player,Body,Report.Point,true);
             RecordCall(Guard,Report.Point,Body);
         }
         if (!bHasContact && !Priest.Incident.IsValid())
@@ -809,36 +868,6 @@ void AOrcenFighter::Investigate(FVector Point)
     OrcenRecorder::Event(TEXT("investigate_sound"), *this);
 }
 
-void AOrcenFighter::IsolateReport()
-{
-    if (!Party || !Party->Subject.IsValid()) return;
-    auto Solo = MakeShared<FOrcenSearchParty>();
-    Solo->Id = Party->Subject->NextPartyId++;
-    Solo->Point = LastKnown;
-    Solo->Approach = ApproachPoint;
-    Solo->Direction = SearchHeading;
-    Solo->bIsolated = true;
-    const auto Progress = ReportProgress;
-    const auto Call = ChaseCall;
-    const auto StairExit = StairTrailExit;
-    JoinSearch(Solo);
-    ReportProgress = Progress;
-    ChaseCall = Call;
-    StairTrailExit = StairExit;
-    OrcenRecorder::Event(TEXT("search_isolated"), *this, nullptr, Solo->Id);
-}
-
-bool AOrcenFighter::NeedsSeparateReport() const
-{
-    const AOrcenFighter* Lead = SearchLeader();
-    if (!Lead || Lead == this || !Party->Subject.IsValid() ||
-        GetDistanceTo(Lead) <= OrcenTuning().AlertRadius) return false;
-    const FVector& Report = IsListening() ? ChaseCall.Point : LastKnown;
-    const FVector& Goal = IsListening() ? ChaseCall.Approach : ApproachPoint;
-    return FVector::DistSquared(Report, Party->Point) > 30.*30. ||
-        FVector::DistSquared(Goal, Party->Approach) > 30.*30.;
-}
-
 void AOrcenFighter::BeginSweep()
 {
     const FOrcenTuning& T = OrcenTuning();
@@ -847,6 +876,7 @@ void AOrcenFighter::BeginSweep()
         PrepareSector();
         return;
     }
+    SplitDisconnectedParty();
     if (Party->Remaining > 0.f || Party->HasWitness() || !AtSearchSite()) return;
     // The witness led the chase. Whoever physically reached the report
     // first now inspects it and coordinates the same incident.
@@ -859,7 +889,7 @@ void AOrcenFighter::BeginSweep()
     }
     // The inspector owns the search, but a nearby witness may have seen
     // movement where the inspector only saw a stationary player.
-    if (Party->Subject.IsValid())
+    if (!IsBodySearch())
     {
         AOrcenFighter* Best = this;
         for (const auto& Member : Party->Members)
@@ -879,7 +909,7 @@ void AOrcenFighter::BeginSweep()
     Party->Point = LastKnown;
     Party->Approach = ApproachPoint;
     Party->Direction = SearchHeading;
-    Party->SweepSighting = Party->Subject.IsValid() ? Sighting : 0;
+    Party->SweepSighting = !IsBodySearch() ? Sighting : 0;
     Party->Remaining = T.SearchTime + Party->ExtraSearchTime;
     Party->ExtraSearchTime = 0.f;
     Party->CoordinationRemaining = 0.f;
@@ -887,26 +917,30 @@ void AOrcenFighter::BeginSweep()
     Party->Radius = Party->BaseRadius;
     const bool bTravelClue = HasObservedHeading() ||
         (!OrcenHills::Enabled() && !Party->Point.Equals(Party->Approach,1.));
-    FVector Travel = bTravelClue && (Party->Subject.IsValid() || Party->bIsolated) ?
+    FVector Travel = bTravelClue && !IsBodySearch() ?
         Party->Direction : FVector::ZeroVector;
     if (StairTrailExit)
     {
         const FVector ToExit = (*StairTrailExit-Party->Point).GetSafeNormal2D();
         if (!ToExit.IsZero()) Travel = ToExit;
     }
+    auto Sites = MoveTemp(Party->Area.AdditionalOrigins);
     Party->Area = OrcenCoverage::MakeSearchArea(Party->Point,Party->Approach,Travel);
+    Party->Area.AdditionalOrigins = MoveTemp(Sites);
     Party->Area.StairTrailExit = StairTrailExit;
-    // Do not redirect a distant pursuer with an older report. An active
-    // relayer finishes delivering the accepted call before taking a sector.
+    // An active relayer finishes delivering its call before taking a sector.
     const auto Roster = Party->Members;
     for (const auto& Member : Roster)
     {
         if (!Member.IsValid() || (Member->IsListening() && Member->ChaseCall.bRelay)) continue;
-        if (Member->NeedsSeparateReport()) Member->IsolateReport();
-        else Member->PrepareSector();
+        Member->PrepareSector();
     }
     CoordinateSectors();
-    CallNearby();
+    if (Party->bCallOnInspection && IsBodySearch())
+    {
+        Party->bCallOnInspection = false;
+        CallForBody(Party->Body.Get(),Party->Point);
+    }
 }
 
 namespace
@@ -1079,6 +1113,7 @@ bool AOrcenFighter::AtSearchSite() const
 void AOrcenFighter::PrepareSector()
 {
     ResetSweep();
+    ChaseCall = {};
     bAlerted = bHasContact = bCanCall = false;
     bSearching = true;
     SearchRemaining = Party ? Party->Remaining : FMath::Min(OrcenTuning().SearchTime, 4.f);
@@ -1090,6 +1125,12 @@ void AOrcenFighter::PrepareSector()
         Sighting = FMath::Max(Sighting,Party->SweepSighting);
         LastKnown = Party->Point;
         ApproachPoint = SearchGoal = Party->Approach;
+        for (const FVector& Site : Party->Area.AdditionalOrigins)
+            if (FVector::DistSquared(GetActorLocation(),Site) < FVector::DistSquared(GetActorLocation(),ApproachPoint))
+            {
+                LastKnown = Site;
+                ApproachPoint = SearchGoal = OrcenHills::Enabled() ? OrcenCoverage::OnHillGround(Site) : Site;
+            }
         SearchHeading = Party->Direction;
         StairTrailExit = Party->Area.StairTrailExit;
     }
@@ -1102,7 +1143,6 @@ void AOrcenFighter::StartSector()
     // An incoming guard can inherit a dead leader's map while travelling.
     // Start work on arrival without clearing that map or resetting the clock.
     bFanningOut = true;
-    bCanCall = Party && !Party->bIsolated;
     OrcenRecorder::Event(TEXT("search_started"), *this);
     if (IsSearchLeader())
     {
@@ -1167,6 +1207,7 @@ void AOrcenFighter::CoordinateSectors(bool bNewLeader)
 {
     if (!IsSearchLeader() || !bFanningOut) return;
     const float PreviousRadius = Party->Radius;
+    Party->RebalanceDelay = 0.f;
     Party->Radius = Party->TeamRadius();
     if (!FMath::IsNearlyEqual(Party->Radius, PreviousRadius))
     {
@@ -1183,12 +1224,22 @@ void AOrcenFighter::CoordinateSectors(bool bNewLeader)
     // combined travel, turn and reassignment costs in cubic time.
     const bool bHills = OrcenHills::Enabled();
     const int32 Count = Helpers.Num();
-    TArray<FVector> Bearings, Targets, Starts;
+    const int32 SiteCount = 1+Party->Area.AdditionalOrigins.Num();
+    if (SiteCount > 1)
+    {
+        LastKnown = Party->Point;
+        ApproachPoint = Party->Approach;
+    }
+    TArray<FVector> Bearings, Targets, Starts, Sites;
     for (int32 I=0; I<Count; ++I)
     {
         const double Angle = 360. * (I + 1) / (Count + 1);
         Bearings.Add(Party->Direction.RotateAngleAxis(Angle, FVector::UpVector));
-        const FVector Point = LastKnown + Bearings[I] * (SearchLimit * .68);
+        // Spread the available guards evenly across the evidence sites.
+        // Slot zero belongs to the inspector at the primary site.
+        const int32 Site = (I+1) % SiteCount;
+        Sites.Add(Site ? Party->Area.AdditionalOrigins[Site-1] : Party->Point);
+        const FVector Point = Sites[I] + Bearings[I] * (SearchLimit * .68);
         Targets.Add(bHills ? OrcenCoverage::OnHillGround(Point) : Point);
         Starts.Add(Helpers[I]->GetActorLocation());
     }
@@ -1234,6 +1285,11 @@ void AOrcenFighter::CoordinateSectors(bool bNewLeader)
     // to avoid a teammate's obsolete destination.
     for (int32 I = 0; I < Count; ++I)
     {
+        if (SiteCount > 1)
+        {
+            Helpers[I]->LastKnown = Sites[Best[I]];
+            Helpers[I]->ApproachPoint = bHills ? OrcenCoverage::OnHillGround(Sites[Best[I]]) : Sites[Best[I]];
+        }
         Helpers[I]->SearchHeading = Bearings[Best[I]];
         Helpers[I]->bCoordinating = true;
     }
@@ -1291,17 +1347,6 @@ void AOrcenFighter::ApproachReport(float Dt)
     AOrcenFighter* Lead = SearchLeader();
     const bool bNearby = Distance <= 165. && ReportFloorGap(Pos,ApproachPoint) < 60. &&
         ClearReportApproach(GetWorld(), Pos, ApproachPoint);
-    // Once at the old report, a guard who cannot hear any witness should
-    // investigate locally. Do not tether them to a pursuit across the room.
-    if (bAlerted && Party && Party->Subject.IsValid() && bNearby && TimeUnseen >= OrcenTuning().ChaseCallInterval &&
-        Party->HasWitness() && !Party->HearsMessenger(this) && !Party->Members.ContainsByPredicate([this](const auto& Member)
-        {
-            return Member.IsValid() && Member->bHasContact && GetDistanceTo(Member.Get()) <= OrcenTuning().AlertRadius;
-        }))
-    {
-        IsolateReport();
-        Lead = this;
-    }
     if (Party && Party->Remaining > 0.f && AtSearchSite())
     {
         StartSector();

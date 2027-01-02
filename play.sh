@@ -24,7 +24,7 @@ verify_game() {
     # Most abbey fixtures rely on the original guard IDs and patrol routes.
     case "$test" in
         Hills) encounter=Hills ;;
-        Menu|Bystander) ;;
+        Menu|Bystander|Bell|BellScene|Hide) ;;
         *) args+=(-OrcenDemoRoster) ;;
     esac
     mkdir -p "$folder/Saved"
@@ -60,9 +60,13 @@ test_game() {
     verify_game "$1" Ladder
     verify_game "$1" Gallery
     verify_game "$1" Stair
+    verify_game "$1" Communication
     verify_game "$1" Party
     verify_game "$1" Coordination
     verify_game "$1" Bystander
+    verify_game "$1" Bell
+    verify_game "$1" BellScene
+    verify_game "$1" Hide
     verify_game "$1" Body
     verify_game "$1" Search
     verify_game "$1" Cover

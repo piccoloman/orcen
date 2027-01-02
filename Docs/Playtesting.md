@@ -4,7 +4,7 @@ Use the default roster and settings for the abbey checks. Restart between routes
 
 [Controls](../README.md#controls) · [Tune a fight](Development.md#tune-a-fight) · [Gameplay decisions](../GAMEPLAY_DECISIONS.md)
 
-[Opening ambush](#opening-ambush) · [Combat](#combat) · [Crouch cover](#crouch-cover) · [Gallery](#gallery) · [Ladder](#ladder) · [Caster and priest](#caster-and-priest) · [Bystanders](#bystanders) · [Detection](#detection) · [Search](#search) · [Hills](#hills)
+[Opening ambush](#opening-ambush) · [Combat](#combat) · [Hiding place](#hiding-place) · [Crouch cover](#crouch-cover) · [Gallery](#gallery) · [Ladder](#ladder) · [Caster and priest](#caster-and-priest) · [Bystanders](#bystanders) · [Detection](#detection) · [Search](#search) · [Hills](#hills)
 
 **Set the camera.** In **Stamina / camera**, invert mouse and controller pitch separately. Vertical sensitivity starts at 0.65×, with 15° up and 40° down. Raising the upper limit past about 22° can push the camera against the ground and bring it closer. Try turning beside a wall and then walking around its corner. Your aim follows your input while the camera pulls in for clearance and eases back once the view opens. If the camera gets close enough that your character fills the view, the body and knife fade until there’s more room.
 
@@ -54,6 +54,14 @@ Nonlethal damage lets both sides finish swings, counters, ladder attacks and spe
 - **Watch the bar.** An amber notch means you can’t afford a roll. A rejected press costs nothing. Walking, resting and ordinary attacks restore 25/s. Start a knife swing while sprinting, then release sprint. The bar still drains at the sprint rate through windup, strike and recovery. Rolls, parries and the 0.30 s recovery after a missed parry pause regeneration. By default, exhaustion slows walking and crouch-walking by 15%. Normal speed and sprinting return at 25% stamina.
 - **Check a late roll.** Teal means full protection. As the bar turns gold, the label shows incoming damage. A heavy hit at 405 ms deals 18 and can interrupt the roll.
 
+## Hiding place
+
+From spawn, head toward the first sentry. On the left, look for a brass cross on a wooden chest between the stone tomb and the pillar. Approach the latch on the aisle side. Press **Y** or **E** when **Hide in box** appears.
+
+1. Enter unseen and look around as a patrol passes. The lid takes 1.2 seconds to close. While hidden you can watch, but you can’t move or attack.
+2. Try again in a guard’s view. If they recognize you during entry, **Entry spotted** warns that their attacks can still reach you. A guard following their shout can approach the chest without seeing you inside.
+3. Press **Y** or **E** again to climb out. You’re exposed during the 0.85-second exit. If a guard stands at the latch, you can use either end of the open side. If all three spots are blocked, wait for space and try again.
+
 ## Crouch cover
 
 **Hide under the desk.** From spawn, go left past the shrine to the desk under the gallery. Crouch and enter from the side facing the starting gate. Stop and look up, down and side to side. The third-person camera stays lowered as you aim. Back out and re-enter while crouched to see the camera ease back up and lower again. The back and both sides block sight and knife strikes. Try hiding before a patrol arrives, then let a guard see you enter. A pursuer can duck through the opening and attack you inside.
@@ -93,6 +101,16 @@ Step diagonally back and left from spawn to find the brass ladder. Two amber lig
 **Watch guards meet.** Draw guards toward opposite ends and watch which climber yields. When allies meet on the ladder, the one who can clear it sooner should back toward their landing so the other can pass. Guards approaching a busy ladder may take the stairs if that route is quicker.
 
 **Hold the top.** If the upper exit is blocked, toggle crouch and check that you stay on the top grip. Keep climbing once there’s room to pull out. Guards follow as soon as space opens. A leader with a climber behind can pull over either side of the rail to clear the exit. Strike during the move. If all exits are blocked or the guard has 20 HP or less, expect a swing from the rungs.
+
+## Church bell
+
+1. Approach the caster in the central aisle. The bell hangs in front of the red doors at the east end, below the gallery. Let the caster identify you. Watch for **TO BELL** and the yellow line to the bell with vision cones enabled.
+2. Pursue the runner. The usual trigger requires firsthand recognition within the current alert radius (16 m by default). A guard or priest following the shout keeps pursuing the report, even after entering that radius. If they spot you themselves, they can also run for the rope. Stagger a runner during the 0.32 s pull to interrupt it. They can try again when they recover.
+3. Let one runner finish while another guard can still see you. **BELL / HIGH ALERT** should appear immediately and stay up. That guard should keep chasing you. Guards who only heard the bell head to the rope until they spot you or hear a local report. Check that nobody rings twice.
+4. Watch idle civilians walk to their new posts while guards are still pursuing you. Break sight and let guards reach their last lead. They start a sweep (18 s by default, longer with new body discoveries).
+5. Let one group spot you again while another is out of earshot. The distant group can finish its search and return to its new patrol independently. A fresh observer with a clear standard view now takes about 0.33 s to recognize a standing player or 0.67 s for a crouching one. Restart to restore the quiet abbey.
+
+To try a messenger outside the normal radius, [configure an enemy’s bell triggers](Development.md#customize-the-encounter).
 
 ## Caster and priest
 
@@ -137,9 +155,11 @@ Range includes height differences. The table gives the full angle, so the close 
 | Sight cone | Range | Full angle | Recognition rate |
 | --- | ---: | ---: | ---: |
 | Standard | 14.5 m | 135° | 1× |
-| Long | 24 m | 30° | 0.6× |
+| Long | 24 m | 10° | 0.6× |
 | Peripheral | 5 m | 160° | 0.75× |
 | Close | 1.5 m | 180° | 1× |
+
+Try walking behind a guard at 5 m, then sprint past at the same distance. On open ground, the default hearing radius is 4 m for walking, 5.4 m for an upright sprint and 6 m for a roll. Solid cover halves those distances. Crouch-walking and crouch-sprinting stay quiet.
 
 Crouch-walk or crouch-sprint behind a tomb or prayer desk. A guard can see you if you stand or move beyond the edge. Use a pier or shrine for standing cover. At the standard or close rate, these are the default recognition times.
 
@@ -166,11 +186,15 @@ A guard who survives your knife hit recognizes you immediately, even if you stru
 
 ## Search
 
-**Break contact and double back.** The first witness or guard answering the priest leads. Another witness takes over if the leader loses sight. Shouts reach 16 m through walls and between floors. Active searchers can relay a report once after reacting. Patrols can hear it but can’t immediately relay it. Distant guards keep their previous route or sweep until told.
+**Break contact and double back.** The first witness or guard answering the priest leads. Another witness takes over if the leader loses sight. Shouts reach 16 m through walls and between floors. Active searchers can relay a fresh player sighting once after reacting. Patrols can hear it but can’t immediately relay it. Distant guards keep their previous route or sweep until told.
+
+**Watch who answers a body report.** Stay hidden through the first inspection. Guards in earshot can respond to that shout. Watch a patrol pass a searcher later. It should continue on its route unless it sees evidence or hears a new alert. Let a searcher spot you or find another fallen guard to draw in nearby help.
+
+**Separate two groups.** Draw guards more than 16 m apart and break the chain of teammates between them. Each group keeps the ground already checked and follows its last lead. After a brief separation, watch them redistribute their sectors. Bring them back into earshot, either face to face or around a corner. Watch for the next call (every 1.25 s) and allow another 0.30 s before they compare coverage. Pull them apart during that pause to interrupt the exchange. The most recent player sighting wins and the later search deadline survives.
 
 **Watch for a redirect.** During a chase, a pursuer follows their own sighting for at least 0.45 s after losing you. Follow-up reports need at least 1.25 s between calls and a change of at least 1 m. When everyone loses sight, the chase leader can call out one final correction to nearby pursuers with older information. Change course while the listener reacts and watch where they go.
 
-**Watch the clock.** The first guard to reach the latest report within 30 cm takes the lead and starts an 18 s search. Try breaking sight on the stairs with the last witness at the back of the group. Helpers join with a clear approach within 2.2 m of the spot or active leader. A stalled guard can abandon an approach after 24 s without progress.
+**Watch the clock on a local alert.** The first guard to reach the latest report within 30 cm takes the lead and starts an 18 s search. Try breaking sight on the stairs with the last witness at the back of the group. Helpers join with a clear approach within 2.2 m of the spot or active leader. A stalled guard can abandon an approach after 24 s without progress.
 
 **Follow a stair sighting.** Let a guard see you moving on the spiral or turning stairs, then break sight around a bend. The search follows the flight toward the likely landing. If you disappear before reaching the stairs, the guards work from your last sighting. Let them see you again to redirect the search.
 
@@ -182,7 +206,7 @@ The priest trails the search leader and checks ground visible from the escort ro
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Base radius | 10 m | 14.1 m | 17.3 m | 20 m | 22.4 m | 24.5 m |
 
-The base radius scales with the square root of the participating guard count. Watch guards trade destinations or pass on the stairs. They favor unseen ground and can return upstairs if time allows. The floor beneath a gallery and the deck above count separately.
+For a single site, the base radius scales with the square root of the participating guard count. For multiple body locations, use the average number of guards per site. Four guards searching two locations get 14.1 m around each. Overlapping ground counts once. Watch guards trade destinations or pass on the stairs. They favor unseen ground and can return upstairs if time allows. The floor beneath a gallery and the deck above count separately.
 
 **Watch the route as well as the stop.** Turn on [search coverage](Development.md#inspect-search-coverage) after guards inspect your last reported position. Watch for a turn or a short step to see nearby unchecked ground. If two routes would reveal the same ground, a guard may change course or skip a stop once someone else sees it. Clear standard and close views count right away. Long-only or peripheral-only views count after one observer has a continuous clear view for long enough to recognize a crouched player. Some hiding places can stay unchecked when time runs out.
 

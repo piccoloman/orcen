@@ -32,11 +32,13 @@ void AOrcenFighter::BystanderWitness(AOrcenFighter* Attacker, const AOrcenFighte
         BystanderState.bRetaliating = bAlerted = bHasContact = true;
         LastKnown = ApproachPoint = Attacker->GetActorLocation();
         BystanderState.RetaliationPoint = LastKnown;
+        if (bBellOnRecognition) BeginBellRun();
         TimeUnseen = 0.f;
         return;
     }
 
     ShoutBystanderReport(Attacker,Victim);
+    if (bBellOnRecognition) BeginBellRun();
     if (bAttacked) BeginBystanderFlight(*Attacker);
 }
 
@@ -176,17 +178,43 @@ void AOrcenFighter::SeekBystanderHelp(float Dt)
 
 void AOrcenFighter::UpdateBystander(float Dt, AOrcenFighter* Player)
 {
-    if (!IsBystander() || !IsAlive() || IsHeld()) return;
+    if (!IsBystander() || !IsAlive()) return;
+    if (Party) UpdatePartyCommunication(Dt);
+    if (AdvanceSearchClock(Dt) || IsHeld()) return;
     UpdateAIStamina(Dt);
     CallCue = FMath::Max(0.f, CallCue-Dt);
     const FVector Pos = GetActorLocation();
     const auto Perception = SensePlayer(Player);
-    const bool bFirstRecognition = Bystander == EOrcenBystander::SuspiciousCollaborator && !bRecognizedPlayer &&
-        UpdateRecognition(Dt,Player,Perception);
+    const bool bWatch = Bystander == EOrcenBystander::SuspiciousCollaborator || bBellOnRecognition;
+    const bool bFirstRecognition = bWatch && !bRecognizedPlayer && UpdateRecognition(Dt,Player,Perception);
     UpdateThreatAwareness(Dt,Perception);
     bHasContact = bFirstRecognition || (bRecognizedPlayer && Perception.bClear);
-    if (Bystander == EOrcenBystander::SuspiciousCollaborator && bRecognizedPlayer)
+    if (bHasContact && IsBystanderRetaliating()) Player->WitnessBoxEntry(this);
+    if (bWatch && bRecognizedPlayer)
         Awareness = bHasContact ? 1.f : 0.f;
+    if (bFirstRecognition)
+    {
+        if (CanReportViolence()) ShoutBystanderReport(Player);
+        else LastKnown = ApproachPoint = Player->GetActorLocation();
+        if (bBellOnRecognition) BeginBellRun();
+    }
+    if (Player && UpdateBellRun(Dt,*Player)) return;
+    if (Party)
+    {
+        if (bHasContact || IsBystanderFleeing() || IsBystanderRetaliating())
+        {
+            const bool bContact = bHasContact;
+            LeaveSearch();
+            bHasContact = bContact;
+            bAlerted = IsBystanderFleeing() || IsBystanderRetaliating();
+        }
+        else
+        {
+            if (bAlerted) TimeUnseen += Dt;
+            if (Action == EOrcenAction::Idle) UpdateSearchMovement(Dt,Player);
+            return;
+        }
+    }
     if (BystanderState.bRetaliating)
     {
         if (bHasContact)
@@ -218,12 +246,11 @@ void AOrcenFighter::UpdateBystander(float Dt, AOrcenFighter* Player)
         ActivePassage = 0;
         RouteRefresh = 0.f;
     }
-    if (IsCollaborator())
+    if (IsCollaborator() && !bFirstRecognition)
     {
         constexpr float LostSightTime = .4f;
         const bool bKnowsPlayer = Player && BystanderState.ReportedPlayer.Get() == Player;
-        if (bFirstRecognition) ShoutBystanderReport(Player);
-        else if (Perception.bClear)
+        if (Perception.bClear)
         {
             if (bKnowsPlayer && BystanderState.UnseenFor >= LostSightTime)
             {
@@ -275,8 +302,13 @@ void AOrcenFighter::UpdateBystander(float Dt, AOrcenFighter* Player)
     }
     if (IsBystanderSeekingHelp() && Player) return SeekBystanderHelp(Dt);
     if (Action != EOrcenAction::Idle) return;
-    if (FVector::Dist(Pos,Home) > 30.) GoTowards(Home,Dt,135.f);
-    else if (Bystander == EOrcenBystander::SuspiciousCollaborator && Perception.IsVisible())
+    if (bHeardBell)
+    {
+        if (bWatch && Perception.IsVisible()) Face(Perception.ToPlayer,Dt);
+        else UpdatePatrol(Dt);
+    }
+    else if (FVector::Dist(Pos,Home) > 30.) GoTowards(Home,Dt,135.f);
+    else if (bWatch && Perception.IsVisible())
         Face(Perception.ToPlayer,Dt);
     else Face(HomeFacing.Vector(),Dt);
 }

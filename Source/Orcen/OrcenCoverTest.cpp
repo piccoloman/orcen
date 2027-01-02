@@ -1030,7 +1030,7 @@ void AOrcenFighter::RunCoverTest()
             return;
         }
     }
-    // Recruit one guard at a time. Compare real fixed points in the central
+    // Add one guard at a time. Compare real fixed points in the central
     // aisle, including an unchecked one near the checked part of the grid.
     FOrcenTuning& T = OrcenTuning();
     const float Base = T.SearchRadius;
@@ -1053,15 +1053,15 @@ void AOrcenFighter::RunCoverTest()
     TArray<AOrcenFighter*> Team = {Heavy};
     for (int32 GuardNumber : {2,1,4,5,6})
     {
-        // Only a physically present helper earns a new sector. Use distinct
-        // points within joining distance without overlapping any capsules.
+        // A helper must reach the search site before taking a sector.
+        // Use distinct points near the report without overlapping capsules.
         const FVector Around = FVector(175,0,0).RotateAngleAxis(60. * Team.Num(), FVector::UpVector);
         auto* Joiner = GetWorld()->SpawnActor<AOrcenFighter>(Center + Around, FRotator::ZeroRotator);
         if (!Joiner) { Check(false,TEXT("spawn test patrol")); Finish(); return; }
         Joiner->GuardId = GuardNumber;
         Joiner->InitializeEnemy(GuardNumber <= 4 ? GuardNumber : 7-GuardNumber, FVector::ZeroVector);
         Team.Add(Joiner);
-        Heavy->CallNearby();
+        Joiner->JoinSearch(Heavy->Party);
         bool bValid = true;
         const float Expected = Base * FMath::Sqrt(float(Team.Num()));
         for (auto* Member : Team)
@@ -1089,7 +1089,8 @@ void AOrcenFighter::RunCoverTest()
     for (int32 I = 5; I > 0; --I) Team[I]->LeaveSearch();
     Check(Heavy->CoverageRadius() == Base && Heavy->SearchCellSeen(Near) && !Heavy->SearchCellSeen(Outer),
         TEXT("losing helpers contracts the map without dropping interior observations"));
-    Heavy->CallNearby();
+    for (int32 I=1; I<Team.Num(); ++I) Team[I]->JoinSearch(Heavy->Party,true);
+    Heavy->CoordinateSectors();
     Check(Heavy->SearchCellSeen(Outer) && Heavy->SearchSecondsLeft() == Remaining,
         TEXT("returning helpers restore archived outer observations and original clock"));
     Heavy->Kill();
@@ -1172,7 +1173,8 @@ void AOrcenFighter::RunCoverTest()
     for (int32 I=12; I>=7; --I) Large[I]->LeaveSearch();
     Check(!Successor->SearchCellSeen(Ground) && !Successor->SearchCellSeen(Deck) &&
         Successor->CoveragePoints()==SavedPoints, TEXT("shrink hides the outer ring without shifting point addresses"));
-    Successor->CallNearby();
+    for (int32 I=7; I<Large.Num(); ++I) Large[I]->JoinSearch(Successor->Party,true);
+    Successor->CoordinateSectors();
     Check(Successor->SearchPartyId()==LargeId && Successor->SearchSecondsLeft()==Deadline &&
         Successor->CoveragePoints()==SavedPoints && Successor->SearchCellSeen(Ground) && Successor->SearchCellSeen(Deck) &&
         Large.Last()->SearchContribution()>0 && Successor->CoverageSamples().Contains(255),

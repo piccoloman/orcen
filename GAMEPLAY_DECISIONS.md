@@ -2,14 +2,22 @@
 
 Include only explicit choices from design discussions or agreed revisions that should guide future mechanics, enemies or levels. Record the tradeoff in words. Keep hardcoded numbers out of this guide. See [controls](README.md#controls), [playtesting](Docs/Playtesting.md) and [tuning](Docs/Development.md#tune-a-fight) for the current demo.
 
-## Original brief
+## Campaign premise
 
-Orcen is a brutalist third-person melee game. Sekiro is a reference for combat feel. The player fights for a resistance trying to root out corruption in the church.
+Orcen is a brutalist third-person melee game. Sekiro is a reference for combat feel. A soldier of the lord's household guard investigates the church on orders from the lord's advisor, a wizard.
 
 <details>
 <summary>Planned story reveal</summary>
 
-The player is an undead monster. The resistance leader is a necromancer who needs the church eliminated to seize dominion. This is unknown to the player at first.
+**Make loyalty the reason the deception works.** The wizard raised the soldier and their comrades from the dead. The church can release the dead from his control. The player can choose how to carry out the wizard's orders but can't refuse them until the dying church leader frees them. The priests storming the castle still see a dangerous undead soldier.
+
+**Keep the companion's appearances brief.** Establish trust in the tutorial and at the monastery, then revisit it in the memory of the battle and the tower reunion. Leave the player responsible for the market intervention, the escape from the abbey and unfinished objectives after each death.
+
+**Limit the deception to sight.** Let writing and reflections betray the spell while voices and memories remain trustworthy. Keep the tutorial small and save the soldier's last battle for a playable memory. After fighting a physical duplicate and seeing the same face in the mirror, the player sees their undead form for the rest of the campaign.
+
+**Make resummoning part of the story.** Match the room, framing, sound and movement as the soldier climbs out of bed and later sees the same awakening from inside an open coffin. Regaining free will leaves the magic sustaining the soldier intact. Resummoning ends during the tower escape. Before taking his final form, the wizard warns the player that killing him will cost them their life. The campaign ends with a deliberate sacrifice.
+
+See the [campaign outline](STORYLINE.md) for the missions, companion arc and proposed final encounter retry.
 
 </details>
 
@@ -47,6 +55,8 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Make a takedown a commitment.** A silent kill takes time and can be interrupted. Apply flat damage across enemies so wounds and healing determine whether the victim survives. A failed attempt can expose the player directly to the intended victim. Allies still need to witness it or hear a call.
 
+**Give hiding a window of risk.** Climbing into a chest takes time. Closing the lid conceals the player from anyone who didn’t personally confirm the entry. A guard who watched it happen can still attack with a blade or spell. A shout can bring others to the chest without giving them a view inside. Keep the camera free and require a clear place to climb out. Expose the player as they climb out. Start each attempt with fresh witness memory.
+
 **Trust the moving silhouette.** Size railings and low cover to conceal a moving crouch, including a crouched sprint. Carry that protection onto stair flights and keep the rail vaultable. Preserve angles where a guard below can see a standing head. A brief view over cover can raise suspicion even when there’s too little clearance for a shot.
 
 **Let furniture block sight.** Solid panels screen the player and stop blades on both sides. A guard can see through a clear opening and swing from outside if the player is within reach.
@@ -57,13 +67,23 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Make recognition visible from below.** A guard or suspicious collaborator above the player can see down a flight of stairs while their overhead marker is outside the camera view. Show the same recognition progress in a fixed debug bar with the observer’s name. Count an unfinished sighting as suspicion and a confirmed view as spotted, even while a collaborator is still trying to reach a guard.
 
-**Give nearby and distant sights different weight.** Keep long sight narrow. Use standard, peripheral and close cones for the wider views. Measure distance in three dimensions and check facing horizontally. Apply the fastest rate among the cones that can see the player. Keep recognition progress when the player crosses between cones in continuous view. An idle guard can turn toward a visible peripheral glimpse to get a focused look and reports it once confirmed. Cover still blocks sight, and a partial view takes longer to identify.
+**Give nearby and distant sights different weight.** Keep long sight narrow enough that a distant guard must face almost directly toward the player. Use standard, peripheral and close cones for the wider views. Measure distance in three dimensions and check facing horizontally. Apply the fastest rate among the cones that can see the player. Keep recognition progress when the player crosses between cones in continuous view. An idle guard can turn toward a visible peripheral glimpse to get a focused look and reports it once confirmed. Cover still blocks sight, and a partial view takes longer to identify.
 
-**Keep movement clues private.** Apply the same rules for sight and sound across roles. A blocked route alone gives a guard no reason to turn toward an unseen player. Walls muffle footsteps while shouts carry through them. A guard can turn toward a close step after recovering or check a ladder exit after hearing a reversal. Footsteps can warn a listener about nearby danger. Reports pass on confirmed sightings.
+**Keep movement clues private.** Apply the same rules for sight and sound across roles. A blocked route alone gives a guard no reason to turn toward an unseen player. Standing sprints carry farther than walking, and rolls are louder still. Both crouched speeds are quiet. Walls muffle movement while shouts carry through them. A guard can turn toward a close step after recovering or check a ladder exit after hearing a reversal. Footsteps can warn a listener about nearby danger. Reports pass on confirmed sightings.
 
 **Let reports go stale.** Witnesses keep calling out sightings as the chase moves, including to guards who come within earshot. Listeners take time to react and follow the position and direction the witness saw. Favor personal sight and reject outdated reports so changing course behind cover can fool pursuers.
 
-**Keep relays local.** An active searcher can repeat a fresh report within earshot after reacting, even while investigating something else. Prevent reports from bouncing back. Patrolling guards can respond, but need firsthand sight or an active role in a sweep before passing the news along.
+**Keep relays local.** An active searcher can repeat a fresh player sighting within earshot after reacting, even while investigating something else. Prevent reports from bouncing back. Patrolling guards can respond, but need firsthand sight or an active role in a sweep before passing the news along.
+
+## Church bell
+
+**Give the player time to stop the warning.** When a guard or priest personally recognizes or reacquires the player within shout range of the bell, they make the usual local call and run for the rope before engaging. A secondhand report or crossing into range during an existing pursuit cannot start a bell run. A runner spends stamina and stays committed after losing sight. Stagger can interrupt the pull. Other runners can still reach the bell.
+
+**Let the encounter choose its messengers.** Any enemy can have orders to run from anywhere on first recognition, on seeing a dead or injured person, or on either trigger. A survivor knows about their own wound. Seeing a casualty requires the usual focused view and a clear sightline.
+
+**Let one ring reach everyone.** The first completed pull warns the whole map. The ringer initially leads the local response, even if they’re a priest or civilian. Guards already pursuing the player keep their own reports and leaders. Other civilians stay out of the pursuit. Guards keep their current sightings and reports. Anyone who only heard the bell heads to the rope. They learn the player’s position through sight or a local call. Guards out of earshot can end up searching different places.
+
+**Keep the abbey on alert.** Recognition builds faster from the ring onward. Assign new posts and routes to guards and civilians at the ring. Idle civilians can move right away. Each character finishes urgent work such as fleeing, fighting or searching before taking up their new assignment. Searches keep their own leaders and deadlines. Expose the ring as an encounter event so a future level can make it a loss condition. The abbey remains playable.
 
 ## Coordinated searches
 
@@ -73,13 +93,25 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Follow witnessed stair movement.** When a guard sees the player moving on a staircase, follow the flight through its bends toward the likely landing. Require a sighting on the stairs themselves to infer that route. A new sighting supersedes the stair clue.
 
-**Share the work as help arrives.** Searchers recruit nearby patrols as they come within earshot. Expand the area and redistribute routes as helpers join. Preserve the time remaining and ground already checked when the team changes. Guards on a collision course can trade destinations or make room to pass.
+**Keep coordination within earshot.** Two guards who see the same player or discover the same body independently start separate investigations unless they can communicate. A chain of teammates within shout range can keep a group connected. Pursuers follow their own reports until they see the player or receive an update. The bell tells everyone where the rope is. It gives no one a live view of distant guards.
+
+**Let separated guards act on what they know.** When the last link breaks, each group keeps the ground already checked, its own reports, body discoveries and the remaining time. New information stays local. Give the existing assignments one chase call interval to survive a brief separation before redistributing the work.
+
+**Give groups time to communicate.** Shout immediately on confirming or regaining sight of the player. For groups that happen to meet, each guard calls at regular intervals, even with a clear view of the other group. Wait for the listener’s reaction before sharing plans. If they part during that pause, cancel the exchange. A listener who already heard a specific player position can still follow that report independently. Connected searchers share one coverage map while pursuit updates travel through individual calls and relays.
+
+**Reconcile reports after the exchange.** A fresh pursuit interrupts an investigation through the ordinary sighting and relay rules. When searchers meet, favor the latest confirmed player sighting over an older trail or a body. Share checked ground where the areas overlap. Keep the later existing deadline. Splitting and rejoining cannot add time or count a death twice.
+
+**Divide the effort across body locations.** When both groups are checking deaths, keep the distinct locations. Divide the team’s coverage budget evenly among the sites. Extra guards expand each area less than they would for a single site. Count overlapping ground once and let searchers move to unchecked ground as they finish nearby work.
+
+**Call for help once per local discovery.** A guard calls on reaching a body. A priest calls on discovery or when they find help. Responders never repeat the body call on arrival. Starting a sweep at the last player sighting, taking over leadership and exchanging search plans leave passing patrols alone. Searchers can call for help again when they discover another body or confirm a player sighting. A patrol can also investigate evidence it sees for itself.
+
+**Share the work as help arrives.** Expand the area and redistribute routes as helpers join. Preserve the time remaining and ground already checked when the team changes. Guards on a collision course can trade destinations or make room to pass. When passing a stationary character, check that there is room alongside them. If a wall or railing closes that gap, go around the open side.
 
 **Favor unseen ground.** After the initial inspection, estimate what guards can see along routes and at stops. Let them turn or take a short step for a useful view nearby. Reconsider a destination when teammates cover the expected view, and skip a scan that would reveal no new ground. Count a spot as checked only when someone actually sees it. Clearing a room leaves the floor above it unexplored. If the party checks every spot, clear shared coverage and previous destinations so guards can revisit earlier vantage points under the same leader and deadline. The deadline can expire with hiding places still unchecked. A glimpse can draw a searcher back to familiar ground without changing the party’s report.
 
 **Require time for a distant or peripheral check.** A clear view through the standard or close cone checks a search spot immediately. When only a weaker cone reaches it, require one observer to keep it in clear view long enough to recognize a crouched player.
 
-**Treat a body as evidence of danger.** Finding a fallen guard starts an investigation at the body, leaving the killer’s whereabouts unknown. During a pursuit or search, each new body adds time to the sweep. Share discoveries so the same death counts only once and the party keeps its progress.
+**Treat a body as evidence of danger.** Finding a fallen guard starts an investigation at the body, leaving the killer’s whereabouts unknown. During a pursuit or search, each newly discovered body adds time to the sweep. A body can add a location to a body investigation while a player sighting keeps priority. Share discoveries so the same death counts only once and the party keeps its progress.
 
 ## Enemy roles
 
@@ -91,7 +123,7 @@ The player is an undead monster. The resistance leader is a necromancer who need
 
 **Distinguish silence from confirmed death.** If nobody answers, set aside the posts within earshot long enough for a patrol to return. A distant end of the same patrol may still be worth checking. Once the priest sees a guard dead, stop looking for that guard anywhere on their route. Others assigned to the same place may still be there.
 
-**Seek stable protection.** In combat, keep the strongest available protector between the priest and the known threat. During a search, trail the leader when possible. Follow the guard’s travel so a stationary scan doesn’t send the priest running in circles. The priest uses the same sight cones, can turn toward a glimpse while stationary, and reports only after confirming the sighting. Add the ground the priest actually sees to the escorted party’s coverage. Assign sectors and scale the search area by the guards available to sweep independently.
+**Seek stable protection.** In combat, keep the strongest available protector between the priest and the known threat. During a local search, trail the leader when possible. Follow the guard’s travel so a stationary scan doesn’t send the priest running in circles. The priest uses the same sight cones, can turn toward a glimpse while stationary, and reports only after confirming the sighting. Add the ground the priest actually sees to the escorted party’s coverage. Assign sectors and scale the search area by the guards available to sweep independently.
 
 **Pass a glimpse to the protector.** When a priest loses a search glimpse worth investigating, they can tip off their current protector within shout range. The protector can check it like a personal glimpse, with their own evidence taking priority. The priest follows. Treat the tip as private and unconfirmed, preserving the party’s report, deadline and coverage. Reserve relays for confirmed reports.
 

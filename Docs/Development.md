@@ -59,22 +59,35 @@ Use ordinary Git at the project root. For a fresh copy without Git metadata, run
 
 ### Customize the encounter
 
-Add entries to [Config/DefaultGame.ini](../Config/DefaultGame.ini) under the game mode section. This example adds a third sentry with a short patrol and a second priest to [the abbey lineup](../Source/Orcen/OrcenGameMode.cpp).
+Add entries to [Config/DefaultGame.ini](../Config/DefaultGame.ini) under the game mode section. This example adds a third sentry with a short patrol, a second priest and a witness with a new post after the bell to [the abbey lineup](../Source/Orcen/OrcenGameMode.cpp).
 
 ```ini
 [/Script/Orcen.OrcenGameMode]
-+Roster=(Kind=1,Start=(X=-450,Y=0,Z=100),Yaw=0,PatrolOffset=(X=200,Y=0,Z=0))
-+Roster=(Kind=5,Start=(X=-1070,Y=-205,Z=100),Yaw=180)
++Roster=(Kind=1,Start=(X=-450,Y=0,Z=100),Yaw=0,PatrolOffset=(X=200,Y=0,Z=0),SecondaryPatrolOffset=(X=600,Y=0,Z=0),bBellOnRecognition=True)
++Roster=(Kind=5,Start=(X=-1070,Y=-205,Z=100),Yaw=180,bBellOnCasualty=True)
++Roster=(Kind=7,Start=(X=-840,Y=360,Z=98),Yaw=180,SecondaryPostOffset=(X=200,Y=0,Z=0))
 ```
 
-To use only these two fighters, insert `bReplaceRoster=True` immediately below the section heading.
+To use only these three characters, insert `bReplaceRoster=True` immediately below the section heading.
 
 | Field | Meaning |
 | --- | --- |
 | `Kind` | 1 sentry, 2 acolyte, 3 heavy, 4 caster, 5 priest, 6 criminal, 7 witness, 8 collaborator, 9 suspicious collaborator. The HUD adds a suffix for repeated kinds. Kinds 6–9 are optional encounters and stay out of the victory tally. |
 | `Start` | Spawn position in world coordinates, in centimeters. |
 | `Yaw` | Facing in degrees. |
-| `PatrolOffset` | A guard’s patrol ends at `Start + PatrolOffset`. Omit it for a stationary post. Bystanders return to their spawn posts. |
+| `PatrolOffset` | A guard’s patrol ends at `Start + PatrolOffset`. Omit it for a stationary post. Bystanders return to their spawn posts before the alarm. |
+| `SecondaryPostOffset` | At the ring, move the assigned post by this offset from the original home. Applies to guards and civilians. A post offset alone gives the character a new stationary post. |
+| `SecondaryPatrolOffset` | Patrol from the assigned post to that post plus this offset. With only a patrol offset, the original post stays in place. |
+| `bBellOnRecognition` | Run to the bell upon personal identification from any distance. Enables visual recognition on a civilian who would usually ignore a quiet player. Defaults to false. |
+| `bBellOnCasualty` | Run from any distance on seeing a dead or injured NPC, or after surviving an injury. Defaults to false. |
+
+With both secondary offsets zero, the game looks for a nearby walkable location on the same floor. Guards patrol to it and back. Civilians relocate there. Assignments change immediately at the ring, and normal AI priorities determine when each character moves.
+
+The two flags work independently on any roster entry. With both flags off, guards and priests run only on personal recognition or reacquisition within the alert radius. A relayed call never counts as recognition. In the same game mode section, `bEnableBell=False` removes the abbey bell. `BellFloor=(X=2160,Y=0,Z=0)` locates the floor under its rope. `BellRecognitionMultiplier=1.5` controls the persistent increase in detection speed. Hills has no bell.
+
+The game mode’s `HideBoxes` array places chests by floor position and rotation. The stock abbey uses one at (−1000, −500, 0) facing 180°. The latch faces local −Y. Keep the ground level on that side for the entry and exit. An `AOrcenHideBox` also exposes `EnterSeconds` and `ExitSeconds`. Captures record `box_progress`, `entry_seen` and a `box_witnessed` event for each enemy that confirms the entry.
+
+Subscribe to `AOrcenGameMode::OnBellRung` for level-specific consequences. It broadcasts the ringer once, after the new posts are assigned and guards join the pursuit. `HasBellRung()` stays true for the rest of the encounter. Each group manages its own search. Captures include `bell_casualty`, `bell_run`, `bell_rung` and `bell_patrol` events. Fighter frames flag `bell_run`, `heard_bell` and `secondary_patrol` when active.
 
 1. Run `./play.sh --live` to try the edited configuration using the compiled workspace.
 2. Run `./play.sh --smoke` to check the configured roster.
@@ -84,10 +97,10 @@ Verification runs the menu test with your roster. The published game uses your c
 
 ### Watch scripted encounters
 
-Use `-OrcenDemoRoster` to load the original guard and priest posts for isolated scripted tests. The bystander test stages its own civilians. Use the default roster for the [witnessed takedowns](Playtesting.md#bystanders). Watch the overhead search demo at quarter speed to see the first few seconds of coverage.
+Use `-OrcenDemoRoster` to load the original guard and priest posts without the bell or civilian witnesses for isolated scripted tests. The bystander test stages its own civilians. Use the default roster for the [witnessed takedowns](Playtesting.md#bystanders). Watch the overhead search demo at quarter speed to see the first few seconds of coverage.
 
 ```bash
-./play.sh -OrcenCoordinationTest -OrcenSearchDebug -OrcenSearchSlow
+./play.sh -OrcenCoordinationTest -OrcenDemoRoster -OrcenSearchDebug -OrcenSearchSlow
 ```
 
 Two patrols arrive in sequence and a helper spots the player again. This four-guard scenario uses a 6 m call radius to stagger arrivals. Omit `-OrcenSearchSlow` to play at normal speed. The slowdown only applies to this overhead coordination demo.
@@ -96,31 +109,35 @@ Each scenario exits automatically.
 
 | Search and pursuit demos | What to watch |
 |---|---|
-| `./play.sh -OrcenCrowdTest -OrcenSearchDebug` | All six guards fan out from the aisle and sweep a base radius of 24.5 m with extra reach along the inferred escape route. |
+| `./play.sh -OrcenHideTest -OrcenHideShots` | Check the lid, concealment, exit clearance, controls and attacks by eyewitnesses. Saves three views in `Saved/Screenshots/OrcenHide/`. |
+| `./play.sh -OrcenBellSceneTest -OrcenBellShots` | Watch the caster pull the rope, civilians relocate and guards complete their searches. The test saves pull and swing views under `Saved/Screenshots/OrcenBell/`. |
+| `./play.sh -OrcenBellTest` | Check direct recognition, relayed calls, entering range after losing sight, interrupted pulls, casualty sightlines, one ring during combat, civilian relocation, local reports, split searches, reacquisition and persistent recognition. Add `-OrcenBellRinger=5` to test priest succession or `-OrcenBellRinger=9` for a suspicious collaborator. Both bell tests use the stock chapel settings. |
+| `./play.sh -OrcenCrowdTest -OrcenDemoRoster -OrcenSearchDebug` | All six guards fan out from the aisle and sweep a base radius of 24.5 m with extra reach along the inferred escape route. |
+| `./play.sh -OrcenCommunicationTest -OrcenDemoRoster` | Check independent sightings, periodic calls, interrupted exchanges, separated search maps, reunions, priorities, deadlines and the radius around multiple bodies. |
 | `./play.sh -OrcenPartyTest -OrcenSearchDebug` | A player disappears behind a screen and a patrol joins the search. |
 | `./play.sh -OrcenBodyTest -OrcenSearchDebug` | Follow a priest’s body report to the first responder, then check that each new death extends the search only once. |
-| `./play.sh -OrcenSearchTest` | Check coverage across floors, helper assignments and passing on the blue stairs. |
+| `./play.sh -OrcenSearchTest -OrcenDemoRoster` | Check coverage across floors, helper assignments and passing on the blue stairs. |
 | `./play.sh -OrcenCoverTest` | Check paths around cover, gaps in a search and coverage as more helpers arrive. |
 | `./play.sh -OrcenDetectionTest` | Check recognition, witness calls and reactions to nearby footsteps. |
-| `./play.sh -OrcenRelayTest -OrcenSearchDebug` | A body report reaches a heavy who must travel to the search before calling a patrol. |
+| `./play.sh -OrcenRelayTest -OrcenSearchDebug` | Check the first body call, passing patrols, leadership succession and a fresh call after another death. |
 | `./play.sh -OrcenOpeningTest -OrcenSearchDebug` | A patrol discovers the body after the opening stealth attack. |
 | `./play.sh -OrcenCasterTest` | Run the same vault and takedown with the default roster. The witness reports the kill. Guards can respond to the report, and the priest can hear it and rally help. |
 | `./play.sh -OrcenCasterTest -OrcenDemoRoster` | The isolated test starts at the chapel rail, vaults in a crouch, takes down the caster and exits when the heavy discovers the body. |
 | `./play.sh -OrcenHeavyTest -OrcenSearchDebug` | The heavy rounds both gate shrines to inspect the last sighting after a missed swing. |
-| `./play.sh -OrcenCornerTest -OrcenSearchDebug` | Guards close on stationary targets around a pier, shrine, tomb and reliquary. |
+| `./play.sh -OrcenCornerTest -OrcenDemoRoster -OrcenSearchDebug` | Guards close on stationary targets around a pier, shrine, tomb and reliquary. |
 
 | Movement and combat demos | What to watch |
 |---|---|
 | `./play.sh -OrcenKnifeTest` | Check overlapping opponents, counters and steering between swings. |
-| `./play.sh -OrcenPriestTest` | Watch the priest reconsider unanswered patrol posts, recruit guards and heal wounded allies. Check coverage from the priest’s view while they escort a search on the gallery. |
-| `./play.sh -OrcenBystanderTest` | Check quiet encounters, retaliation, recognition and guard reports. Compare a walking pursuit with repeated sprinting attacks. Check stamina during flight, pursuit and a fast priest rally. Check forward flight around a wall, stop-and-start pursuit, the stationary turn after losing contact and renewed flight when the attacker returns. |
+| `./play.sh -OrcenPriestTest -OrcenDemoRoster` | Watch the priest reconsider unanswered patrol posts, recruit guards and heal wounded allies. Check coverage from the priest’s view while they escort a search on the gallery. |
+| `./play.sh -OrcenBystanderTest` | Check quiet encounters, retaliation, recognition and guard reports. Replay the Heavy passing a stationary collaborator beside the gallery rail at 30, 60 and 120 Hz. Compare a walking pursuit with repeated sprinting attacks. Check stamina during flight, pursuit and a fast priest rally. Check forward flight around a wall, stop-and-start pursuit, the stationary turn after losing contact and renewed flight when the attacker returns. |
 | `./play.sh -OrcenApproachTest` | Test the extra step at a ledge, ladder, rail and moving target, then ambush a searching guard. |
-| `./play.sh -OrcenChaseTest` | Check local relays, stale reports, direct sight, isolated guards returning to a pursuit and close-range circling. |
-| `./play.sh -OrcenCombatTest` | Check takedown damage, evading a survivor, healing between attacks and silent kills at or below the damage threshold. |
+| `./play.sh -OrcenChaseTest -OrcenDemoRoster` | Check local relays, stale reports, direct sight, isolated guards returning to a pursuit and close-range circling. |
+| `./play.sh -OrcenCombatTest -OrcenDemoRoster` | Check takedown damage, evading a survivor, healing between attacks and silent kills at or below the damage threshold. |
 | `./play.sh -OrcenSprintTest` | Compare a walk, sprint and late escape against melee attacks and a spell. |
 | `./play.sh -OrcenTraversalTest -OrcenDemoRoster` | Check ladder movement, sound and the west patrol ambush in an isolated roster. Vault from the gallery onto the steps and from every staircase into the courtyard. Check overhead clearance and contact during the fall. |
-| `./play.sh -OrcenGalleryTest` | Check blocked shots on the stairs and ladder, shared climbs in both directions and how guards clear a defended landing. |
-| `./play.sh -OrcenStairTest` | Check movement and travel times on the spiral and turning stairs. Test crouch cover on every flight and recreate a pursuit with the priest in the queue and the last witness at the rear. Verify the first arrival leads the search and the group keeps moving. |
+| `./play.sh -OrcenGalleryTest -OrcenDemoRoster` | Check blocked shots on the stairs and ladder, shared climbs in both directions and how guards clear a defended landing. |
+| `./play.sh -OrcenStairTest -OrcenDemoRoster` | Check movement and travel times on the spiral and turning stairs. Test crouch cover on every flight and recreate a pursuit with the priest in the queue and the last witness at the rear. Verify the first arrival leads the search and the group keeps moving. |
 | `./play.sh -OrcenLadderTest` | Test a quiet rear takedown at a blocked exit, interruption, a heavy surviving and the final dismount. Fight through occupied landings and trade blows with a guard on the same ladder. |
 | `./play.sh -OrcenClimbTest` | Climb both choir tiers, watch a sentry pursue up the steps and see a guard climb an occupied tomb. |
 | `./play.sh -OrcenLowCoverTest` | Test sightlines, pursuit, melee and takedowns under cover. Check that the same guard takes the tunnel or goes around as crouch speed changes. |
@@ -184,10 +201,10 @@ You can also click the page and value arrows. Each launch starts at defaults. Sa
 | Ladder hearing | 0–1600 cm in 25 cm steps | Default 600 cm, measured in three dimensions. **Hearing range** controls ordinary footsteps, including stepping off the ladder. |
 | Combat turn | 320–850°/s in steps of 10 | Pursuit turns toward a report or footstep. At the default 600°/s, a half turn takes 0.30 s. The moving player turns at 850°/s. Captures record `CombatTurnRate`. |
 | Step-in range | 75 cm | Extra distance for a climb or takedown. Set to zero to disable the step. |
-| Chase call interval | 1.25 s | Minimum delay between follow-up reports for one listener. |
-| Reaction pause | 0.30 s | Time to take in a report before following it. |
+| Chase call interval | 1.25 s | Interval between calls to other groups and minimum delay between follow-up reports for one listener. |
+| Reaction pause | 0.30 s | Time to take in a report or exchange plans after hearing a call. |
 
-On **Vision cones**, the detection value multiplies recognition progress for a visible target. The fastest matching cone governs the rate, and progress carries across cones while a target remains visible. The long cone defaults to 30° across. See the [vision defaults](Playtesting.md#detection) for each range, angle and rate. Older presets still load their saved standard range and angle.
+On **Vision cones**, the detection value multiplies recognition progress for a visible target. The fastest matching cone governs the rate, and progress carries across cones while a target remains visible. The long cone defaults to 10° across, 5° on each side of the forward direction. See the [vision defaults](Playtesting.md#detection) for each range, angle and rate. Older presets still load their saved standard range and angle.
 
 ### Inspect search coverage
 
@@ -199,7 +216,7 @@ Turn on **Debug overlays** and **Draw vision cones** in Session.
 | --- | --- |
 | White arrow | Guard facing. |
 | Ivory, light blue, amber and violet outlines | Close, standard, peripheral and long sight. The edges show the unobstructed view at crouching height on the player’s walking level. |
-| Cyan ring | Unobstructed footstep range when the guard can respond, including during pursuit and search. |
+| Cyan ring | Unobstructed hearing range for the player’s current movement. Walking uses the base range, sprinting uses 1.35× and rolling uses 1.5×. Quiet crouched steps have no ring. |
 | Magenta | Alarm call. |
 | Orange marker and arcs | Reported position and the search boundary, including its directional extension, on the courtyard, stairs and gallery. |
 | Green lines and rings | Routes and stops. |
@@ -280,7 +297,7 @@ An upper-grip ambush uses the same `stealth` target ID as a ground takedown. A `
 
 ### Trace a sighting or call
 
-`detection_progress` runs from 0 to 1 for first sightings and for long-only or peripheral-only reacquisition during search. A guard who knows you can have `has_identified` set while the bar is still building and `personal_contact` is false. A turn toward a peripheral glimpse can show up in the guard’s `yaw` before a call. The standard and close cones can immediately restore contact in a clear view. Each `guard_call` records its `party_id`, `body_search` flag and caller-to-recipient `distance` in cm. Check `source_in_sweep` and `source_has_contact` to distinguish search recruitment from a direct alert.
+`detection_progress` runs from 0 to 1 for first sightings and for long-only or peripheral-only reacquisition during search. A guard who knows you can have `has_identified` set while the bar is still building and `personal_contact` is false. A turn toward a peripheral glimpse can show up in the guard’s `yaw` before a call. The standard and close cones can immediately restore contact in a clear view. Each `guard_call` records its `party_id`, `body_search` flag and caller-to-recipient `distance` in cm. Check `body_id` for a casualty report and `source_has_contact` for direct sight. A `party_call` marks a periodic exchange between active groups. A caller with `source_in_sweep` can report fresh evidence without repeating the original alarm.
 
 The tuning record lists `SightDistance`, `SightAngle` and `SightRate` for the standard cone. The other cones use the `LongSight`, `PeripheralSight` and `CloseSight` prefixes with the same suffixes.
 
@@ -288,7 +305,7 @@ A fighter frame includes `threat_aware: 1` while the fighter is briefly aware of
 
 For spoken reports, compare `reported_pos` and `party_id` in the speaker’s `chase_call` and the listener’s `chase_update`. A `chase_relay` marks a searcher repeating a report. Its `actor` is the guard passing it on, `other` is the previous speaker, and `amount` is the original sighting’s serial number. Follow that number across relays to trace a single report. Guard frames include `calling`, `listening` and `report_source` while a call is active.
 
-For `kill_witnessed`, `actor` is the witness who saw the player land the killing blow and `other` is the victim. The witness remembers the death immediately. A guard or priest who first sees the body later records `body_seen` with the same ID conventions. For a priest’s body report, `guard_call` records the priest in `source`, the listener in `recipient`, the victim in `body_id` and the observed location in `reported_pos`.
+For `kill_witnessed`, `actor` is the witness who saw the player land the killing blow and `other` is the victim. The witness remembers the death immediately. A guard or priest who first sees the body later records `body_seen` with the same ID conventions. For a body report, `guard_call` records the guard or priest in `source`, the listener in `recipient`, the victim in `body_id` and the observed location in `reported_pos`.
 
 ### Follow a bystander
 
@@ -304,7 +321,9 @@ When a collaborator picks a guard post or patrol endpoint to check, `bystander_p
 
 Before the sweep, compare each pursuer’s `last_known` and `pursuit_heading`. A value of 1 for `heading_from_motion` means that direction came from observed movement, either seen directly or passed along in a call. When the inspector uses a teammate’s stronger observation for the same report, `search_direction` records the inspector in `actor` and the teammate in `other`.
 
-To follow a chase, look for `search_leader` when leadership changes, `search_isolated` when a guard splits off to check an older report, and `report_unreachable` when a guard abandons a stalled approach. During a sweep, `search_coordinate` marks helpers turning toward new sectors and `search_reacquired` marks a fresh sighting.
+To follow a chase, look for `search_leader` when leadership changes, `party_split` when a group loses contact, `party_call` when a guard initiates an exchange, `party_merge` when the exchange completes, and `report_unreachable` when a guard abandons a stalled approach. During a sweep, `search_coordinate` marks helpers turning toward new sectors and `search_reacquired` marks a fresh sighting.
+
+In `party_call`, `actor` identifies the caller, `other` the listener and `amount` the reaction time in seconds. A call can go unanswered if the guards separate. In `party_split` and `party_merge`, `amount` is the resulting party ID. A live sighting travels through `chase_call` and `chase_update`.
 
 Use `search_heading` and `search_leg` to check assignments. During the sweep, `search_radius_cm` gives the radius around the report after scaling for the number of guards. When guards infer an escape direction, the extension is 25% of that radius and scales as the party grows or shrinks. Check `inspecting`, `scanning` and `coordinating` alongside the [coverage counts](#inspect-search-coverage).
 

@@ -56,6 +56,8 @@ void AOrcenFighter::RunCrowdTest()
     AOrcenFighter* Lead = Guards[1];
     if (Frame == 4)
     {
+        // This dense formation measures one shared map over a 49 m diameter.
+        OrcenTuning().AlertRadius = 5000.f;
         const FVector Positions[] = {Report, {-390,0,98}, {-900,700,98}, {170,-865,98},
             {930,0,98}, {-880,-855,98}, {350,910,98}};
         for (int32 I = 1; I <= 6; ++I)

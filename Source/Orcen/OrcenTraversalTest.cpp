@@ -1093,9 +1093,11 @@ void AOrcenFighter::RunTraversalTest()
                     TEXT("hearing the reversal redirects the listener to the lower landing"));
                 Check(!Guard->IsCheckingLadderSound() && Guard->SearchDestination().Equals(Assignment) &&
                     Guard->LastKnown.Equals(Report) && Guard->SearchSecondsLeft()==Left &&
-                    Listener->SearchLeader()==Guard.Get() && Listener->SearchSecondsLeft()==Left,
-                    TEXT("the private check preserves the shared report, assignments and clock"));
+                    Listener->IsSearchLeader() && Listener->SearchPartyId()!=Guard->SearchPartyId() &&
+                    FMath::IsNearlyEqual(Listener->SearchSecondsLeft(),Left,2.f*Dt+.001f),
+                    TEXT("the separated listener's private check preserves the report and original deadline"));
                 Guard->EndSearch();
+                Listener->LeaveSearch();
                 Listener->SetActorLocation({1350.,0.,98.15});
             }
             Stage=EStage::Exit;

@@ -98,7 +98,7 @@ void AOrcenFighter::RunPriestTest()
         struct FPeek { float Range, Yaw, Rate; const TCHAR* Name; EHandoff Handoff; };
         const FPeek Peeks[] = {
             {350.f,75.f,T.PeripheralSightRate,TEXT("peripheral"),EHandoff::Nearby},
-            {1750.f,10.f,T.LongSightRate,TEXT("long"),EHandoff::Nearby},
+            {1750.f,T.LongSightAngle*.4f,T.LongSightRate,TEXT("long"),EHandoff::Nearby},
             {350.f,75.f,T.PeripheralSightRate,TEXT("distant protector"),EHandoff::Distant},
             {350.f,75.f,T.PeripheralSightRate,TEXT("protector with own clue"),EHandoff::OwnClue}
         };
@@ -148,7 +148,9 @@ void AOrcenFighter::RunPriestTest()
             auto StillPrivate = [&]()
             {
                 return Healer->bRecognizedPlayer && !Healer->bHasContact && !Healer->SeekingGuards() &&
-                    Healer->EscortSearchLeader()==Sentry && Sentry->SearchPartyId()==Search &&
+                    Healer->PriestProtector()==Sentry &&
+                    Healer->EscortSearchLeader()==(Peek.Handoff==EHandoff::Distant ? nullptr : Sentry) &&
+                    Sentry->SearchPartyId()==Search &&
                     Sentry->SearchSecondsLeft()==Deadline && !Sentry->IsListening() && !Sentry->bHasContact &&
                     !Sentry->bRecognizedPlayer && Sentry->LastSeenLocation().Equals(PriorGuardReport,.1) &&
                     Acolyte->SearchPartyId()==Search && !Acolyte->IsListening() && !Acolyte->IsCheckingGlimpse() &&
@@ -156,17 +158,21 @@ void AOrcenFighter::RunPriestTest()
                     Healer->LastSeenLocation().Equals(PriorReport,.1) && Healer->PriestGoal().Equals(PriorGoal,.1) &&
                     Healer->GetPendingMovementInputVector().IsNearlyZero();
             };
+            auto TurnedTowardGlimpse = [&]()
+            {
+                const double Error = FMath::FindDeltaAngleDegrees(Healer->GetActorRotation().Yaw,double(Peek.Yaw));
+                return FMath::Abs(Error) < FMath::Abs(Peek.Yaw)-1.;
+            };
             constexpr float FirstSample = .08f;
             Healer->UpdateEnemy(FirstSample,this);
             if (!StillPrivate() || Sentry->Glimpse.Remaining!=OwnClueTime ||
                 Healer->DetectionProgress() <= 0.f || Healer->DetectionProgress() >= 1.f ||
-                Healer->GetActorForwardVector().Dot(Bearing) <= Bearing.X+.005)
+                !TurnedTowardGlimpse())
                 return Finish(false,TEXT("an outer-cone glimpse of the known player should only turn the priest"));
             SetActorLocation(Hidden);
             Healer->SetActorRotation(FRotator::ZeroRotator);
             Healer->UpdateEnemy(.10f,this);
-            if (!StillPrivate() || Healer->DetectionProgress()!=0.f ||
-                Healer->GetActorForwardVector().Dot(Bearing) <= Bearing.X+.005)
+            if (!StillPrivate() || Healer->DetectionProgress()!=0.f || !TurnedTowardGlimpse())
                 return Finish(false,TEXT("a lost glimpse resets confirmation but briefly holds the priest's gaze"));
             if (Peek.Handoff==EHandoff::Distant)
             {

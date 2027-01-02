@@ -27,7 +27,6 @@ void AOrcenFighter::RunBystanderTest()
     {
         for (auto* Actor : Actors) Actor->Destroy();
         Actors.Reset();
-        ActiveReportWeak.Reset();
         SetCrouchedStance(false);
     };
     auto Place = [](AOrcenFighter* Pawn, FVector At, FVector Look)
@@ -558,6 +557,32 @@ void AOrcenFighter::RunBystanderTest()
         Civilian->UpdateBystander(.05f,this);
         Check(Civilian->IsBystanderFleeing() && Civilian->bHasContact,
             TEXT("seeing the attacker return restarts flight without a second hit"));
+    }
+
+    // 13:10:24. The Heavy was wedged between the post and the rail.
+    // Try the approach, the actual collision, and its opposite direction.
+    for (int32 Hz : {30,60,120})
+    for (int32 Trial : {0,1,2})
+    {
+        Clear();
+        const FVector Post(530.,1560.,518.15);
+        const FVector Start = Trial == 0 ? FVector(312.,1555.,518.15) :
+            FVector(Trial == 1 ? 490.046 : 569.954,1493.005,518.081);
+        const FVector Waypoint(Trial == 2 ? 245. : 1568.,1530.,518.15);
+        auto* Watcher = Spawn(9,Post,Start);
+        auto* Heavy = Spawn(3,Start,Waypoint);
+        auto* Movement = Heavy->GetCharacterMovement();
+        const float Dt = 1.f/Hz;
+        bool bClear = true;
+        for (int32 I=0; I<2*Hz; ++I)
+        {
+            Heavy->GoTowards(Waypoint,Dt,335.f);
+            Movement->TickComponent(Dt,LEVELTICK_All,&Movement->PrimaryComponentTick);
+            bClear &= Heavy->GetDistanceTo(Watcher) >= 77.99f && OrcenGallery::Contains(Heavy->GetActorLocation());
+        }
+        const double Progress = (Heavy->GetActorLocation().X-Post.X)*(Trial == 2 ? -1. : 1.);
+        Check(bClear && Progress > 140. && Watcher->GetActorLocation().Equals(Post,1.),
+            *FString::Printf(TEXT("a heavy clears a stationary collaborator beside a rail at %d Hz, approach %d"),Hz,Trial));
     }
 
     constexpr float FlightDt = 1.f/60.f;

@@ -1,6 +1,8 @@
 # Orcen
 
-A third-person stealth and melee demo set in an abbey courtyard. Play a resistance fighter armed with a knife. In the default encounter, defeat six guards and the priest who keeps them alive.
+A third-person stealth and melee demo set in an abbey courtyard. Play a soldier of the lord's household guard armed with a knife. In the default encounter, defeat six guards and the priest who keeps them alive.
+
+In the planned campaign, the church challenges the lord's decision to let his advisor search its grounds using magic. The advisor sends you to investigate. You work mostly alone, occasionally crossing paths with an old comrade. The [story outline](STORYLINE.md) contains full spoilers.
 
 ## Play
 
@@ -10,13 +12,17 @@ The launcher opens the latest verified checkpoint. On a fresh checkout it builds
 
 **[Try the hills variant](Docs/Playtesting.md#hills).** Run `./play.sh --hills` to test patrols, chases and searches over uneven terrain. Run `./play.sh` to play the abbey.
 
-**[Try a quiet opening](Docs/Playtesting.md#opening-ambush).** Crouch and sprint up the central aisle behind the sentry. When **Silent kill** appears, release sprint and attack. Stay low, sprint back past your starting point and hide behind the center of the shrine on the left. Watch how the patrol reacts to the body.
+**[Try a quiet opening](Docs/Playtesting.md#opening-ambush).** Crouch and sprint up the central aisle behind the sentry. When **Silent kill** appears, release sprint and attack. Stay low, sprint back past your starting point and hide behind the center of the shrine on the left. The patrol calls for nearby help when it reaches the body. Other patrols can pass through the search without joining unless they find evidence or hear a fresh alert.
+
+**[Hide in the chest](Docs/Playtesting.md#hiding-place).** Look left from the central aisle, between the first stone tomb and the pillar. Approach the brass latch and press **Y** or **E** to climb in or out. A guard who recognizes you climbing in can still hit you inside.
 
 **[Explore the low routes](Docs/Playtesting.md#crouch-cover).** Hide under a desk or crouch through a stone passage. Guards weigh slower crouch movement against going around. You can swing inside or take down an unaware guard from behind.
 
 **[Try the chapel stairs](Docs/Playtesting.md#gallery).** Facing the chapel from spawn, look for the green spiral on the right and the blue stairs with a square landing on the left. Crouch-sprint behind a stair rail or vault it into the courtyard.
 
-**[Lose the search party](Docs/Playtesting.md#search).** The first guard to reach your last reported position leads the sweep. Searchers look farther in the direction they think you went and adjust their routes as they see new ground. A spot visible only at long range or in peripheral vision takes longer to check. The priest keeps watch while trailing the leader.
+**[Stop the church bell](Docs/Playtesting.md#church-bell).** Watch the rope in front of the red chapel doors. A guard or priest who personally recognizes you within 16 m of the bell calls out and runs for it before engaging. Guards following someone else’s report keep pursuing the lead. Stop anyone marked **TO BELL** before they finish the pull. One ring alerts the whole map. Guards join the pursuit and head to the bell unless they already have a lead. Enemies recognize you 50% faster for the rest of the encounter. Idle civilians move to new posts. Guards take their new routes as each finishes pursuing or searching.
+
+**[Lose the search party](Docs/Playtesting.md#search).** Guards coordinate through shouts. Draw them apart to break contact and they’ll follow their own leads. When they meet again, they wait for a periodic call and a short reaction pause before comparing what they’ve checked. A guard who spots you still shouts immediately. The first guard at your last reported position leads the sweep. Searchers look farther in the direction they think you went and adjust their routes as they see new ground. The [long sight cone](Docs/Playtesting.md#detection) extends 24 m and covers 5° to either side. A spot visible only at long range or in peripheral vision takes longer to check. The priest keeps watch while trailing the leader.
 
 **[Ambush from the ladder](Docs/Playtesting.md#ladder).** Climb quietly to the highest grip. If an unaware opponent has their back to you within reach, use **RB** or **Left mouse** when **Silent kill** or **Ambush** appears. You stay on the ladder through the attack.
 
@@ -35,6 +41,7 @@ The launcher opens the latest verified checkpoint. On a fresh checkout it builds
 | Move / look | Left / right stick | WASD / mouse |
 | Toggle crouch | X | Left Ctrl or C |
 | Sprint while standing or crouched | Hold B while moving | Hold Left Shift |
+| Enter or leave a hiding place | Y | E |
 | Climb, grab a ladder or vault | A | Space |
 | Move on a ladder | Left stick up or down | W or S |
 | Hold a rung | Center the left stick | Release W and S |
@@ -49,7 +56,9 @@ The launcher opens the latest verified checkpoint. On a fresh checkout it builds
 
 Look freely around the player while climbing, holding a rung, or getting on or off a ladder. When a wall leaves little room to look back, the [camera](Docs/CameraPlan.md) moves closer and fades your character and knife if they block the view.
 
-Y, both triggers, both stick buttons, View and D-pad Up are unassigned during play. If you use a controller, F2, F3, F5 and F8 keep the prompts in controller mode.
+Standing sprints carry farther than walking. At default settings, enemies hear a sprint at 5.4 m and a walk at 4 m. Both crouched speeds stay silent.
+
+Both triggers, both stick buttons, View and D-pad Up are unassigned during play. If you use a controller, F2, F3, F5 and F8 keep the prompts in controller mode.
 
 ## Playtest and develop
 

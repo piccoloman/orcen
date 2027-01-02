@@ -2,6 +2,7 @@
 
 #include "OrcenFighter.h"
 #include "OrcenArena.h"
+#include "OrcenGameMode.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimationPoseData.h"
 #include "Animation/AttributesContainer.h"
@@ -733,7 +734,13 @@ void UOrcenVisuals::Animate(const AOrcenFighter& Fighter, float Dt)
         Crouch = LadderCrouch*FMath::Max(1.f-FMath::SmoothStep(0.f,.10f,U),FMath::SmoothStep(.78f,.955f,U));
     CrouchAlpha = bUnderLowCover || bLowMelee || (Action == E::Dead && bLowHeld)
         ? 1.f : FMath::FInterpTo(CrouchAlpha, Crouch, Dt, 16.f);
-    const bool bArmed = Fighter.Kind < 4 && (!bLadder || Fighter.IsLadderAttacking()) &&
+    if (Fighter.IsUsingHideBox())
+    {
+        const float T = Fighter.HideBoxProgress();
+        // Duck to get a hand on the rim, then unfold along the length of the box.
+        CrouchAlpha = FMath::Max(CrouchAlpha,FMath::SmoothStep(0.f,.22f,T)*(1.f-FMath::SmoothStep(.33f,.62f,T)));
+    }
+    const bool bArmed = !Fighter.IsUsingHideBox() && Fighter.Kind < 4 && (!bLadder || Fighter.IsLadderAttacking()) &&
         (!Fighter.IsBystander() || Fighter.IsBystanderRetaliating());
     if (Action != E::Dead) Knife->SetVisibility(bArmed);
     if (Action == E::Climb)
@@ -788,6 +795,23 @@ void UOrcenVisuals::Animate(const AOrcenFighter& Fighter, float Dt)
         Rig.Pivot(FQuat(FVector::YAxisVector, Fall*UE_DOUBLE_HALF_PI), Hip, FMath::Lerp(Hip.Z, 18., Fall));
         Knife->SetVisibility(Fighter.Kind < 4 && (!Fighter.IsBystander() || Knife->IsVisible()) && Fall < .45);
     }
+    else if (Fighter.IsUsingHideBox())
+    {
+        const double T = Fighter.HideBoxProgress();
+        const double Tuck = OrcenPose::Ease((T-.12)/.21)*OrcenPose::Ease((.59-T)/.21);
+        const double Turn = OrcenPose::Ease((T-.27)/.34);
+        const double Settle = OrcenPose::Ease((T-.54)/.20);
+        const FVector Rim = Body->GetComponentTransform().InverseTransformPosition(
+            Fighter.HideBoxApproach()+Fighter.GetActorForwardVector()*52.-FVector(0,0,23.));
+        Rig.Bend(TEXT("spine_02"),16.*Tuck,10.*Tuck);
+        Rig.Arm(false,Rim+FVector(24.,0.,0.),Tuck);
+        Rig.Arm(true,Rim-FVector(24.,0.,0.),Tuck);
+        Rig.Foot(true,FVector(-18.,22.,66.),Tuck);
+        Rig.Foot(false,FVector(16.,-6.,52.),Tuck);
+        const FVector Hip = Rig.At(Body->GetBoneIndex(TEXT("pelvis"))).GetLocation();
+        const double Lift = FMath::Lerp(Hip.Z,130.,OrcenPose::Ease((T-.19)/.20));
+        Rig.Pivot(FQuat(FVector::YAxisVector,Turn*UE_DOUBLE_HALF_PI),Hip,FMath::Lerp(Lift,42.,Settle));
+    }
     else if (Action == E::Climb)
     {
         if (bLadder) OrcenPose::LadderPose(Rig, Fighter, U, OrcenPose::Ease(LadderRest), RestingRung, LadderCrouch);
@@ -832,6 +856,15 @@ void UOrcenVisuals::Animate(const AOrcenFighter& Fighter, float Dt)
             Rig.Arm(false,FVector(8,32,137),HealAlpha);
             Rig.Arm(true,FVector(-23,56+3*Pulse,148+4*Pulse),HealAlpha);
         }
+    }
+    if (Action == E::Idle && Fighter.BellPullProgress > 0.f)
+    {
+        const float Pull = Fighter.BellPullProgress;
+        const auto* Game = Fighter.GetWorld()->GetAuthGameMode<AOrcenGameMode>();
+        const FVector Hand = Game->BellPoint()+FVector(0,0,62.-30.*FMath::SmoothStep(.45f,1.f,Pull));
+        const float Reach = FMath::SmoothStep(0.f,.45f,Pull);
+        Rig.Bend(TEXT("spine_02"),9.*Pull,-12.*Reach);
+        Rig.Arm(false,Body->GetComponentTransform().InverseTransformPosition(Hand),Reach);
     }
     if (HeldPose.Num())
     {

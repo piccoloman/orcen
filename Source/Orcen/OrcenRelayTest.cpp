@@ -20,8 +20,9 @@ namespace OrcenTrial
 void AOrcenFighter::RunRelayTest()
 {
     static int32 Frame = 0, Failures = 0, PartyId = 0;
-    static int32 Inherited = -1;
-    static float Called = -1.f, Started = -1.f;
+    static TArray<int32> Inherited;
+    static bool bInheritedSearch = false;
+    static float Started = -1.f, Arrived = -1.f;
     static bool bWaited = true, bNoRelay = true, bSameSize = true;
     if (++Frame < 4) return;
     UWorld* World = GetWorld();
@@ -48,7 +49,7 @@ void AOrcenFighter::RunRelayTest()
     auto* Heavy = G[3];
     auto* Sentry = G[6];
     auto* Caster = G[4];
-    const FVector Body(-950,0,98.15), FirstCall(-1029.215,263.359,98.15), HeavyStart(363.714,1050,98.15);
+    const FVector Body(-950,0,98.15), HeavyStart(143.714,1050,98.15), SentryStart(90,-385,98.15);
     const auto& T = OrcenTuning();
     using OrcenTrial::Place;
     if (Frame == 4)
@@ -60,107 +61,117 @@ void AOrcenFighter::RunRelayTest()
         G[1]->Kill();
         Place(Lead,{-586.937,-905.962,98.15},112.,FVector::ZeroVector);
         Place(Heavy,HeavyStart,0.,FVector::ZeroVector);
-        Place(Sentry,{1708.703,1060,98.15},0.,FVector::ZeroVector);
-        Place(Caster,{1750,0,98.15},0.,FVector::ZeroVector);
+        Place(Sentry,SentryStart,0.,FVector::ZeroVector);
+        // Keep a second initial recruit en route for the leadership transfer below.
+        Sentry->GetCharacterMovement()->DisableMovement();
+        Place(Caster,{1320,100,98.15},0.,FVector::ZeroVector);
         Place(G[5],{250,-1375,98.15},0.,FVector::ZeroVector);
         Check(Lead->GetDistanceTo(G[5]) < T.AlertRadius,TEXT("observer has an ally nearby on discovery"));
         OrcenTrial::Watch(World,FVector(0,0,80),true);
         return;
     }
-    if (Time > 19.f)
+    if (Time > (Started < 0.f ? T.SearchTime : Started + T.SearchTime))
     {
         Check(false,TEXT("relay scenario completed inside its original search budget"));
         Finish();
         return;
     }
-    if (Inherited >= 0)
+    if (bInheritedSearch)
     {
         bNoRelay &= !Caster->SearchPartyId();
         if (!Sentry->bFanningOut) return;
-        Check(bNoRelay && Sentry->IsSearchLeader() && Sentry->bInspecting &&
+        Check(bNoRelay && Sentry->SearchPartyId() == PartyId && Sentry->IsSearchLeader() && Sentry->bInspecting &&
             FVector::Dist2D(Sentry->GetActorLocation(),Body) <= 30.1,
-            TEXT("a travelling successor must reach the original report before it can relay"));
-        // The helper may see its fallen teammates en route. Only those
-        // discoveries can add time to the inherited deadline.
-        const int32 Discovered = int32(Sentry->InvestigatedBodies.Contains(Heavy)) +
-            int32(Sentry->InvestigatedBodies.Contains(Lead));
-        const float Budget = T.SearchTime + Discovered * (T.SearchTime / 3.f);
-        Check(Sentry->SearchCoverageCount() >= Inherited && Inherited > 0 &&
-            FMath::Abs(Sentry->SearchSecondsLeft()+Time-Started-Budget) < .15f,
-            TEXT("travelling successor retains observations and elapsed time with one extension per visible death"));
+            TEXT("the travelling successor reaches the original report without recruiting a passerby"));
+        // Losing helpers shrinks coverage. Marks outside the new boundary survive in the archive.
+        const auto& Map = Sentry->SearchCoverage;
+        const bool bKept = !Inherited.IsEmpty() && !Inherited.ContainsByPredicate([&](int32 I)
+        {
+            return !Map.Visible.IsValidIndex(I) || (Map.Visible[I] <= 0 && Map.Archived[I] <= 0);
+        });
+        Check(bKept && FMath::IsNearlyEqual(Sentry->CoverageRadius(),T.SearchRadius,.1f) &&
+            FMath::Abs(Sentry->SearchSecondsLeft()+Time-Started-T.SearchTime) < .15f,
+            TEXT("travelling successor retains observations and the original deadline"));
+
+        // Put a fresh casualty in the successor's view. The caster faces away and can only hear it reported.
+        auto* Casualty = G[5];
+        Casualty->SetActorLocation(Body+FVector(250,0,0));
+        Casualty->Kill();
+        Sentry->SetActorRotation((Casualty->GetActorLocation()-Sentry->GetActorLocation()).Rotation());
+        const float Before = Sentry->SearchSecondsLeft();
+        Sentry->NoticeBody(this);
+        Check(Sentry->HasSeenBody(Casualty) && Caster->SearchPartyId() == PartyId && !Caster->bFanningOut &&
+            !Caster->HasSeenBody(Casualty) &&
+            FMath::IsNearlyEqual(Sentry->SearchSecondsLeft()-Before,T.SearchTime/3.f,.01f),
+            TEXT("a fresh discovery recruits an idle guard and extends the inherited search"));
+        Sentry->NoticeBody(this);
+        Check(FMath::IsNearlyEqual(Sentry->SearchSecondsLeft()-Before,T.SearchTime/3.f,.01f),
+            TEXT("the same casualty adds time only once"));
         Finish();
         return;
     }
     if (Started < 0.f)
     {
-        bWaited &= !G[5]->SearchPartyId() && !Heavy->SearchPartyId();
-        if (!Lead->bFanningOut) return;
+        if (!Lead->bFanningOut)
+        {
+            bWaited &= !G[5]->SearchPartyId() && !Heavy->SearchPartyId() && !Sentry->SearchPartyId();
+            return;
+        }
         Started = Time;
         PartyId = Lead->SearchPartyId();
         Check(PartyId && Lead->IsBodySearch() && Lead->bInspecting && FVector::Dist2D(Lead->GetActorLocation(),Body) < 30.1,
             TEXT("lead physically reaches the body before inspecting it"));
         Check(bWaited,TEXT("discovery alone does not spread a body report"));
-        // Recreate the recorded formation exactly after the real inspection.
-        // The heavy must travel all the way to the search under its own control.
-        Lead->SetActorLocation(FirstCall);
-        Check(T.AlertRadius == 1600.f && Lead->GetDistanceTo(Heavy) < T.AlertRadius &&
-            Heavy->GetDistanceTo(Sentry) < T.AlertRadius && Sentry->GetDistanceTo(Caster) < T.AlertRadius &&
-            Lead->GetDistanceTo(Sentry) > 2800.,TEXT("recorded 2-3-6-4 chain fits each 16 m call"));
-        Lead->CallNearby();
-        Called = Time;
-        Check(Heavy->SearchPartyId() == PartyId && Heavy->bSearching && !Heavy->bFanningOut,
-            TEXT("late helper accepts the report without joining the sweep at a distance"));
+        Check(Lead->GetDistanceTo(Heavy) < T.AlertRadius && Lead->GetDistanceTo(Sentry) < T.AlertRadius &&
+            Heavy->GetDistanceTo(Caster) < T.AlertRadius && Sentry->GetDistanceTo(Caster) < T.AlertRadius &&
+            Lead->GetDistanceTo(Caster) > T.AlertRadius,TEXT("the caster is in earshot of both incoming helpers"));
+        Check(Heavy->SearchPartyId() == PartyId && Heavy->bSearching && !Heavy->bFanningOut &&
+            Sentry->SearchPartyId() == PartyId && Sentry->bSearching && !Sentry->bFanningOut,
+            TEXT("the initial inspection calls both local helpers to the report"));
         return;
     }
-    bNoRelay &= !Sentry->SearchPartyId() && !Caster->SearchPartyId() && !G[5]->SearchPartyId();
+    bNoRelay &= !Caster->SearchPartyId() && !G[5]->SearchPartyId();
     if (!Heavy->bFanningOut)
     {
         bSameSize &= Lead->CoverageRadius() == T.SearchRadius && Heavy->SearchPartyId() == PartyId;
         return;
     }
-    const FVector Pos = Heavy->GetActorLocation();
-    auto Near = [&](FVector Point)
+    if (Arrived < 0.f)
     {
-        return FVector::Dist2D(Pos,Point) <= 235. && OrcenRoutes::Clear(World,Pos,Point);
-    };
-    Check(bNoRelay,TEXT("incoming helper cannot chain a call to distant patrols"));
-    Check(Time-Called > 1.f && FVector::Dist2D(HeavyStart,Pos) > 750. &&
-        (Near(Body) || Near(Lead->GetActorLocation())),TEXT("heavy gets close to the report or search leader before taking a sector"));
-    Check(bSameSize && FMath::IsNearlyEqual(Lead->CoverageRadius(),T.SearchRadius*FMath::Sqrt(2.f),1.f) &&
-        FMath::Abs(Lead->SearchSecondsLeft() + Time - Started - T.SearchTime) < .15f,
-        TEXT("only arrived participants enlarge coverage and the original deadline remains"));
-    // Bring a patrol inside the helper's range only. The next patrol is close
-    // to this new arrival, but out of range of both active searchers.
-    bool bStaged = false;
-    for (int32 I = 0; I < 36 && !bStaged; ++I)
-    {
-        const FVector Dir = FRotator(0,10.*I,0).Vector();
-        const FVector A = Pos + Dir*1570., B = Pos + Dir*1780.;
-        auto Fits = [&](FVector Point)
+        const FVector Pos = Heavy->GetActorLocation();
+        auto Near = [&](FVector Point)
         {
-            return FMath::Abs(Point.X)<2300. && FMath::Abs(Point.Y)<1550. &&
-                FVector::Dist2D(Lead->GetActorLocation(),Point) > T.AlertRadius &&
-                OrcenRoutes::Clear(World,Point,Point+Dir);
+            return FVector::Dist2D(Pos,Point) <= 235. && OrcenRoutes::Clear(World,Pos,Point);
         };
-        if (!Fits(A) || !Fits(B)) continue;
-        Place(Sentry,A,10.*I,FVector::ZeroVector);
-        Place(Caster,B,10.*I,FVector::ZeroVector);
+        Check(bNoRelay,TEXT("incoming helpers leave the idle caster alone"));
+        Check(Time-Started > 1.f && FVector::Dist2D(HeavyStart,Pos) > 750. &&
+            (Near(Body) || Near(Lead->GetActorLocation())),TEXT("heavy approaches the report before taking a sector"));
+        Check(bSameSize && FMath::IsNearlyEqual(Lead->CoverageRadius(),T.SearchRadius*FMath::Sqrt(2.f),1.f) &&
+            FMath::Abs(Lead->SearchSecondsLeft()+Time-Started-T.SearchTime) < .15f,
+            TEXT("only arrived participants enlarge coverage and the original deadline remains"));
+        Arrived = Time;
+        Place(Caster,{-100,120,98.15},0.,FVector::ZeroVector);
+        Check(Caster->GetDistanceTo(Lead) < T.AlertRadius && Caster->GetDistanceTo(Heavy) < T.AlertRadius,
+            TEXT("the idle caster moves into earshot of both sweepers"));
+        Lead->CallNearby();
         Heavy->CallNearby();
-        Sentry->CallNearby();
-        bStaged = true;
+        return;
     }
-    Check(bStaged && Sentry->SearchPartyId() == PartyId && !Sentry->bFanningOut && !Caster->SearchPartyId(),
-        TEXT("arrived helper can recruit, but the next guard cannot immediately pass it on"));
-    UE_LOG(LogTemp,Display,TEXT("Relay called %.3f s, heavy arrived %.3f s, travelled %.1f cm"),
-        Called,Time,FVector::Dist2D(HeavyStart,Pos));
+    if (Time < Arrived + 2.f*T.ChaseCallInterval) return;
+    Check(bNoRelay,TEXT("the active sweep leaves a nearby idle guard alone across two call intervals"));
     if (Failures) { Finish(); return; }
-    // Remove all searchers at the scene. The incoming sentry inherits the
-    // report, but the caster beside it must still wait for a legitimate call.
+
+    // Put both deaths out of sight to isolate leadership transfer from fresh discoveries.
+    for (int32 I=0; I<Lead->SearchCoverage.Visible.Num(); ++I)
+        if (Lead->SearchCoverage.Visible[I] > 0) Inherited.Add(I);
     Heavy->Kill();
-    Inherited = Lead->SearchCoverageCount();
     Lead->Kill();
+    Heavy->SetActorLocation({4000,100,98.15});
+    Lead->SetActorLocation({4000,0,98.15});
+    Sentry->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+    bInheritedSearch = true;
     Sentry->CallNearby();
-    Check(Sentry->IsSearchLeader() && !Sentry->bFanningOut && !Caster->SearchPartyId(),
-        TEXT("inheriting leadership en route does not grant an immediate relay"));
+    Check(Sentry->SearchPartyId() == PartyId && Sentry->IsSearchLeader() && !Sentry->bFanningOut && !Caster->SearchPartyId(),
+        TEXT("the incoming sentry inherits leadership while still travelling"));
 }
 #endif

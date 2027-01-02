@@ -162,6 +162,10 @@ void AOrcenFighter::RunApproachTest()
                 Check(FMath::Abs(GetDistanceTo(Lead.Get())-139.)<.1 && !Lead->bAlerted,
                     TEXT("recorded rear position is inside unaided knife range"));
                 Remaining=Lead->SearchSecondsLeft();
+                Ally->UpdatePartyCommunication(.01f);
+                Check(Ally->IsSearchLeader() && Ally->SearchPartyId()!=PartyId &&
+                    Ally->SearchSecondsLeft()==Remaining,TEXT("the distant helper keeps the existing deadline"));
+                PartyId=Ally->SearchPartyId();
             }
             else
             {
@@ -194,6 +198,8 @@ void AOrcenFighter::RunApproachTest()
             Tap(Trial==8 ? EKeys::LeftMouseButton : EKeys::Gamepad_RightShoulder);
             return;
         }
+        // Only the victim ticks in this replay. Advance the separated helper's clock too.
+        if (Trial==8) Ally->AdvanceSearchClock(GetWorld()->GetDeltaSeconds());
         if (IsApproaching())
         {
             bStepped=true;

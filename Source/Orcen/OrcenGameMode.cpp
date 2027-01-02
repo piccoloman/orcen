@@ -1,5 +1,7 @@
 #include "OrcenGameMode.h"
 #include "OrcenArena.h"
+#include "OrcenBellProp.h"
+#include "OrcenHideBox.h"
 #include "OrcenRecorder.h"
 #include "OrcenFighter.h"
 #include "Camera/CameraActor.h"
@@ -11,8 +13,16 @@
 #include "TimerManager.h"
 #include "Kismet/GameplayStatics.h"
 
+// The original scripted encounters exercise local calls and combat
+// without civilian witnesses or a map-wide alarm.
+static bool OriginalEncounter()
+{
+    return FParse::Param(FCommandLine::Get(),TEXT("OrcenDemoRoster"));
+}
+
 AOrcenGameMode::AOrcenGameMode()
 {
+    HideBoxes.Emplace(FRotator(0,180,0),FVector(-1000,-500,0));
     DefaultPawnClass = AOrcenFighter::StaticClass();
     HUDClass = AOrcenHUD::StaticClass();
     PlayerControllerClass = AOrcenController::StaticClass();
@@ -21,7 +31,24 @@ AOrcenGameMode::AOrcenGameMode()
 void AOrcenGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
 {
     Super::InitGame(MapName, Options, ErrorMessage);
+#if !UE_BUILD_SHIPPING
+    // Exercise the stock chapel independently of a custom playtest roster.
+    if (FParse::Param(FCommandLine::Get(),TEXT("OrcenBellTest")) ||
+        FParse::Param(FCommandLine::Get(),TEXT("OrcenBellSceneTest")))
+    {
+        bEnableBell = true;
+        BellFloor = FVector(2160.,0.,0.);
+        BellRecognitionMultiplier = 1.5f;
+        bReplaceRoster = false;
+        Roster.Reset();
+    }
+#endif
     BuildOrcenCourtyard(*GetWorld());
+    if (!OrcenHills::Enabled() && !OriginalEncounter())
+        for (const FTransform& Placement : HideBoxes)
+            GetWorld()->SpawnActor<AOrcenHideBox>(Placement.GetLocation(),Placement.Rotator());
+    if (bEnableBell && !OrcenHills::Enabled() && !OriginalEncounter())
+        Bell = OrcenBellProp::Build(*GetWorld(),BellFloor);
     const FVector PlayerStart(OrcenHills::Enabled() ? -1950. : -1800.,0,103);
     WestGate = GetWorld()->SpawnActor<APlayerStart>(PlayerStart, FRotator::ZeroRotator);
 }
@@ -71,7 +98,7 @@ void AOrcenGameMode::RegisterEnemy(AOrcenFighter& Enemy)
 
 TConstArrayView<FOrcenGuardSpawn> AOrcenGameMode::DefaultBystanderRoster() const
 {
-    if (OrcenHills::Enabled() || bReplaceRoster || FParse::Param(FCommandLine::Get(),TEXT("OrcenDemoRoster"))) return {};
+    if (OrcenHills::Enabled() || bReplaceRoster || OriginalEncounter()) return {};
     using namespace OrcenGallery;
     static const FOrcenGuardSpawn Bystanders[] =
     {
@@ -101,11 +128,12 @@ void AOrcenGameMode::BeginPlay()
         {1, {-2155,710,OrcenGallery::DeckZ+100}, -90, {0,-1910,0}},
         {5, {390,-645,100}, -160}
     };
-    const bool bFixture = FParse::Param(FCommandLine::Get(),TEXT("OrcenDemoRoster"));
+    const bool bFixture = OriginalEncounter();
     auto Spawn = [this](const FOrcenGuardSpawn& Entry)
     {
         if (Entry.Kind<1 || Entry.Kind>MaxRosterKind || Entry.Start.ContainsNaN() ||
-            Entry.PatrolOffset.ContainsNaN() || !FMath::IsFinite(Entry.Yaw))
+            Entry.PatrolOffset.ContainsNaN() || Entry.SecondaryPostOffset.ContainsNaN() ||
+            Entry.SecondaryPatrolOffset.ContainsNaN() || !FMath::IsFinite(Entry.Yaw))
         {
             UE_LOG(LogTemp,Error,TEXT("Orcen invalid roster entry (kind %d)"),Entry.Kind);
             return;
@@ -113,6 +141,10 @@ void AOrcenGameMode::BeginPlay()
         if (auto* Fighter = GetWorld()->SpawnActor<AOrcenFighter>(Entry.Start,FRotator(0,Entry.Yaw,0)))
         {
             Fighter->InitializeEnemy(Entry.Kind,Entry.PatrolOffset);
+            Fighter->SecondaryPostOffset = Entry.SecondaryPostOffset;
+            Fighter->SecondaryPatrolOffset = Entry.SecondaryPatrolOffset;
+            Fighter->bBellOnRecognition = Entry.bBellOnRecognition;
+            Fighter->bBellOnCasualty = Entry.bBellOnCasualty;
             ExpectedGuards += Fighter->IsGuard();
         }
         else UE_LOG(LogTemp,Error,TEXT("Orcen could not spawn %s at %s"),KindName(Entry.Kind),*Entry.Start.ToString());
@@ -268,7 +300,7 @@ bool AOrcenController::InputKey(const FInputKeyEventArgs& Params)
         ParryKey ||
         Params.Key == EKeys::Gamepad_FaceButton_Right || Params.Key == EKeys::Gamepad_Special_Right ||
         Params.Key == EKeys::Gamepad_FaceButton_Left || Params.Key == EKeys::Gamepad_FaceButton_Top ||
-        Params.Key == EKeys::Gamepad_FaceButton_Bottom)
+        Params.Key == EKeys::Gamepad_FaceButton_Bottom || Params.Key == EKeys::E)
     {
         if (Params.Event == IE_Repeat || (Press && HeldButtons.Contains(Params.Key))) return true;
         if (Press) HeldButtons.Add(Params.Key);
@@ -296,6 +328,15 @@ bool AOrcenController::InputKey(const FInputKeyEventArgs& Params)
             return true;
         }
         if (UI->IsMenuOpen()) return true;
+    }
+    if (Press && (Params.Key == EKeys::E || Params.Key == EKeys::Gamepad_FaceButton_Top))
+    {
+        if (auto* Hero = GetPawn<AOrcenFighter>(); Hero && (Hero->IsUsingHideBox() || Hero->AvailableHideBox()))
+        {
+            bGamepadHints = Params.Key.IsGamepadKey();
+            Hero->ToggleHideBox();
+            return true;
+        }
     }
     // Unbound buttons leave the current gameplay prompts alone.
     if (Press && Params.Key != EKeys::Q && Params.Key != EKeys::MiddleMouseButton &&

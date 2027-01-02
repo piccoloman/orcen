@@ -133,7 +133,7 @@ void AOrcenFighter::RunDetectionTest()
                 const auto Values = GetCone(Cone,Defaults);
                 return Values.Distance==Distance && Values.Angle==Angle && Values.Rate==Rate;
             };
-            Check(Matches(ECone::Normal,1450.f,135.f,1.f) && Matches(ECone::Long,2400.f,30.f,.6f) &&
+            Check(Matches(ECone::Normal,1450.f,135.f,1.f) && Matches(ECone::Long,2400.f,10.f,.6f) &&
                 Matches(ECone::Peripheral,500.f,160.f,.75f) && Matches(ECone::Close,150.f,180.f,1.f),
                 TEXT("the four vision cones expose independent default ranges, angles and recognition rates"));
             const auto AimAt = [](double Distance, double Degrees) { return FRotator(0.,Degrees,0.).Vector()*Distance; };
@@ -144,7 +144,8 @@ void AOrcenFighter::RunDetectionTest()
             };
             Check(IsView(1449.,65.,1.f,true) && IsView(1451.,65.,0.f,false) && IsView(1200.,69.,0.f,false),
                 TEXT("normal vision ends at its own distance and angle"));
-            Check(IsView(2399.,14.,.6f,false) && IsView(2401.,14.,0.f,false) && IsView(1800.,16.,0.f,false),
+            Check(IsView(2399.,5.,.6f,false) && IsView(2399.,-5.,.6f,false) && IsView(2401.,0.,0.f,false) &&
+                IsView(1800.,5.1,0.f,false) && IsView(1800.,-5.1,0.f,false),
                 TEXT("long vision stays narrow and detects more slowly beyond normal range"));
             Check(IsView(499.,79.,.75f,false) && IsView(501.,79.,0.f,false) && IsView(300.,81.,0.f,false),
                 TEXT("peripheral vision extends wider than normal only at short range"));
@@ -363,8 +364,9 @@ void AOrcenFighter::RunDetectionTest()
                 Probe->LegElapsed = 0.f;
                 Probe->UpdateEnemy(.02f,this);
                 Check(!Probe->HasSight(this) && !Probe->bHasContact && Probe->DetectionProgress()==0.f &&
-                    FMath::IsNearlyEqual(FacingError(),PeripheralYaw,.1) && Probe->SearchPartyId()==TurningSweep &&
-                    Lead->LastSeenLocation().Equals(Report,.1),
+                    FMath::IsNearlyEqual(FacingError(),PeripheralYaw,.1) && Probe->IsSearchLeader() &&
+                    Probe->SearchPartyId()!=TurningSweep && Lead->SearchPartyId()==TurningSweep &&
+                    Probe->LastSeenLocation().Equals(Report,.1) && Lead->LastSeenLocation().Equals(Report,.1),
                     TEXT("stone cuts off the searcher's visual turn and leaves the party report alone"));
 
                 Probe->bScanning = false;
@@ -555,7 +557,7 @@ void AOrcenFighter::RunDetectionTest()
         // The caster hears the original report but cannot see for the sentry.
         Place(Observer,{-970.,-440.,98.15},0.);
         const FVector Eye(-950.,0.,98.15), Front(-650.,0.,98.15);
-        auto CrossBehind = [&](double Range, bool bCrouch, float Speed, bool bRoll=false)
+        auto CrossBehind = [&](double Range, bool bCrouch, float Speed, bool bRoll=false, bool bSprint=false)
         {
             Ally->EndSearch();
             Place(Ally,Eye,0.);
@@ -567,6 +569,7 @@ void AOrcenFighter::RunDetectionTest()
             SetActorLocation(Eye-FVector(Range,0.,0.));
             GetCharacterMovement()->Velocity = FVector(-Speed,0.,0.);
             if (bRoll) SetAction(EOrcenAction::Roll,.5f);
+            TGuardValue<bool> Sprint(bSprinting,bSprint);
             Ally->UpdateEnemy(.05f,this);
             return bSeen && !Ally->bHasContact && Ally->LastKnown.Equals(Front) &&
                 Observer->LastKnown.Equals(Shared) && !Observer->bHasContact;
@@ -599,7 +602,13 @@ void AOrcenFighter::RunDetectionTest()
         }
         Check(CrossBehind(300.,false,0.f) && Turn()<1.,TEXT("losing the cone breaks even continuous tracking"));
         Check(CrossBehind(300.,true,220.f) && Turn()<1.,TEXT("crouched footsteps behind a pursuer stay quiet"));
-        Check(CrossBehind(500.,false,300.f) && Turn()<1.,TEXT("running outside hearing range leaves the report alone"));
+        Check(CrossBehind(500.,false,300.f) && Turn()<1.,TEXT("walking at five metres leaves the report alone"));
+        Check(CrossBehind(500.,false,300.f,false,true) && Turn()>10.,
+            TEXT("standing sprint footsteps orient the pursuer beyond walking range"));
+        Check(CrossBehind(541.,false,300.f,false,true) && Turn()<1.,
+            TEXT("standing sprint footsteps stop past the 5.4 metre radius"));
+        Check(CrossBehind(300.,true,300.f,false,true) && Turn()<1.,
+            TEXT("crouch sprint remains quiet within walking range"));
         Check(CrossBehind(500.,false,0.f,true) && Turn()>10.,TEXT("a louder roll orients the pursuer at five metres"));
         Check(CrossBehind(300.,false,300.f) && FMath::IsNearlyEqual(Turn(),30.,.01),
             TEXT("close footsteps turn only the pursuer at 600 degrees per second without giving instant sight"));
@@ -628,6 +637,12 @@ void AOrcenFighter::RunDetectionTest()
         const int32 PartyId = Ally->SearchPartyId();
         Place(Ally,{-820.,520.,98.15},180.);
         GetCharacterMovement()->Velocity = FVector(220.,0.,0.);
+        {
+            TGuardValue<bool> Sprint(bSprinting,true);
+            Check(!Ally->SensePlayer(this).bFootsteps,TEXT("the pier still muffles a distant sprint footstep"));
+            TGuardValue<float> Loud(OrcenTuning().HearingDistance,600.f);
+            Check(Ally->SensePlayer(this).bFootsteps,TEXT("an obstructed sprint is audible inside half its tuned radius"));
+        }
         {
             TGuardValue<float> Loud(OrcenTuning().HearingDistance,800.f);
             Ally->UpdateEnemy(.05f,this);

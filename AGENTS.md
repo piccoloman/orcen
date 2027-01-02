@@ -8,4 +8,7 @@
 - Coordinate Unreal builds and verify changes before finishing.
 - Prefer dynamic, reusable gameplay systems over hardcoded rules
   specific to the current demo.
+- Before introducing a new mechanic, look for ways to compose or
+  extend existing behaviors. Prefer shared logic, configurable
+  properties, and reusable components over parallel implementations.
 - Keep `GAMEPLAY_DECISIONS.md` and `README.md` up to date as the game evolves.

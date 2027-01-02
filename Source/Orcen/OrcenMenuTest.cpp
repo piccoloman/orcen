@@ -235,7 +235,7 @@ void RunOrcenMenuTest(AOrcenGameMode* Game)
                 Body.Contains(TEXT("\"ClimbHeight\":160.0000")) && Body.Contains(TEXT("\"ClimbDuration\":0.7500")) &&
                 Body.Contains(TEXT("\"airborne\":0")) &&
                 Body.Contains(TEXT("\"SightDistance\":1450.0000,\"SightAngle\":135.0000,\"SightRate\":1.0000")) &&
-                Body.Contains(TEXT("\"LongSightDistance\":2400.0000,\"LongSightAngle\":30.0000,\"LongSightRate\":0.6000")) &&
+                Body.Contains(TEXT("\"LongSightDistance\":2400.0000,\"LongSightAngle\":10.0000,\"LongSightRate\":0.6000")) &&
                 Body.Contains(TEXT("\"PeripheralSightDistance\":500.0000,\"PeripheralSightAngle\":160.0000,\"PeripheralSightRate\":0.7500")) &&
                 Body.Contains(TEXT("\"CloseSightDistance\":150.0000,\"CloseSightAngle\":180.0000,\"CloseSightRate\":1.0000")) &&
                 Body.Contains(TEXT("\"DetectTime\":0.5000")) && Body.Contains(TEXT("\"SearchDetectTime\":0.2500")) &&

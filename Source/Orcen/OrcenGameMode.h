@@ -8,6 +8,7 @@
 #include "OrcenGameMode.generated.h"
 
 class AOrcenFighter;
+DECLARE_MULTICAST_DELEGATE_OneParam(FOrcenBellRung, AOrcenFighter&);
 
 USTRUCT()
 struct FOrcenGuardSpawn
@@ -18,6 +19,10 @@ struct FOrcenGuardSpawn
     UPROPERTY() FVector Start = FVector::ZeroVector;
     UPROPERTY() float Yaw = 0.f;
     UPROPERTY() FVector PatrolOffset = FVector::ZeroVector;
+    UPROPERTY() FVector SecondaryPostOffset = FVector::ZeroVector;
+    UPROPERTY() FVector SecondaryPatrolOffset = FVector::ZeroVector;
+    UPROPERTY() bool bBellOnRecognition = false;
+    UPROPERTY() bool bBellOnCasualty = false;
 };
 
 UCLASS(Config=Game)
@@ -35,8 +40,19 @@ public:
     const TMap<int32,FString>& GuardNames() const { return Names; }
     int32 InitialCount() const { return ExpectedGuards; }
     TConstArrayView<FOrcenGuardSpawn> DefaultBystanderRoster() const;
+    FVector BellPoint() const;
+    bool CanRingBell() const { return Bell && !bBellRung; }
+    bool HasBellRung() const { return bBellRung; }
+    FOrcenBellRung OnBellRung;
+    UPROPERTY(Config) float BellRecognitionMultiplier = 1.5f;
+    void RingBell(AOrcenFighter& Ringer, AOrcenFighter& Player);
 private:
     UPROPERTY(Transient) TObjectPtr<AActor> WestGate;
+    UPROPERTY(Transient) TObjectPtr<AActor> Bell;
+    UPROPERTY(Config) TArray<FTransform> HideBoxes;
+    UPROPERTY(Config) FVector BellFloor = FVector(2160.,0.,0.);
+    UPROPERTY(Config) bool bEnableBell = true;
+    bool bBellRung = false;
     UPROPERTY(Config) bool bReplaceRoster = false;
     UPROPERTY(Config) TArray<FOrcenGuardSpawn> Roster;
     int32 ExpectedGuards = 0;
